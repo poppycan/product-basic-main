@@ -8,7 +8,6 @@ import {
   Delete,
   Download,
   Filter,
-  InfoFilled,
   Plus,
   QuestionFilled,
   RefreshRight,
@@ -18,9 +17,11 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { mockDeviceTree } from '@/api/mock/security-policy';
 import PageHeader from '@/components/PageHeader.vue';
 import PageContent from '@/components/PageContent.vue';
+import DeviceTreeLayoutShell from '@/components/DeviceTreeLayoutShell.vue';
 import PolicyChangeHeaderBreadcrumb from '@/components/PolicyChangeHeaderBreadcrumb.vue';
 import PolicyChangeHeaderActions from '@/components/PolicyChangeHeaderActions.vue';
 import DialogPrototypeDoc from '@/components/DialogPrototypeDoc.vue';
+import PageHeaderDocIcon from '@/components/PageHeaderDocIcon.vue';
 import DeviceTreeSingle from '@/components/设备树.单选.vue';
 import TimeFilterBar from '@/components/TimeFilterBar.vue';
 import TableColumnSettingPopover from '@/components/TableColumnSettingPopover.vue';
@@ -1190,7 +1191,7 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
       <template #actions>
         <div class="policy-open__header-actions">
           <PolicyChangeHeaderActions />
-          <ElButton size="small" :icon="InfoFilled" @click="openPageDoc">页面说明</ElButton>
+          <PageHeaderDocIcon @click="openPageDoc" />
         </div>
       </template>
     </PageHeader>
@@ -1208,8 +1209,14 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
     </ElDialog>
 
     <PageContent class="policy-open__content policy-nat-open__page-content">
-      <div class="policy-nat-open__layout-root">
-        <DeviceTreeSingle v-model:selected-id="selectedDeviceId" title="设备" />
+      <DeviceTreeLayoutShell
+        class="policy-nat-open__layout-root"
+        storage-key="policy-nat-open.device-tree-shell"
+        :tree-width="260"
+      >
+        <template #tree>
+          <DeviceTreeSingle v-model:selected-id="selectedDeviceId" title="设备" />
+        </template>
         <div class="policy-open__scroll-body policy-nat-open__main">
           <div class="policy-open__top-bar">
             <div class="policy-open__stat-tags-wrap">
@@ -1928,7 +1935,7 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
           />
         </div>
         </div>
-      </div>
+      </DeviceTreeLayoutShell>
     </PageContent>
 
     <!-- 添加/编辑：布局对齐 PolicyChangeAdjustDialog（开通策略表单 | 配置命令 + 底部按钮） -->

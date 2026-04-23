@@ -7,6 +7,10 @@ export interface DeviceGroup {
   id: string;
   name: string;
   children: FirewallDevice[];
+  /** 系统内置默认组：不可删除、不可编辑组信息；删自定义组后设备归入默认组 */
+  isDefault?: boolean;
+  /** 备注（添加/编辑组弹窗） */
+  remark?: string;
 }
 
 /** 防火墙设备（树子级） */
@@ -15,6 +19,8 @@ export interface FirewallDevice {
   name: string;
   /** 设备管理 IP（用于左侧搜索与属性展示） */
   ip?: string;
+  /** 备用设备（与另一台主设备互斥） */
+  backupDeviceId?: string;
   /** 型号（属性弹窗占位/展示） */
   model?: string;
   /** 获取方式（属性弹窗占位/展示） */
@@ -55,8 +61,51 @@ export interface DeviceTreeNode {
 /** 含 any 过滤 */
 export type AnyMode = 'include' | 'exclude' | '';
 
-/** 匹配模式：全包含 / 排除条件 / 相等 / 部分匹配（默认） */
+/** 匹配模式：全包含 / 全部排除 / 精准匹配 / 部分匹配（默认） */
 export type MatchMode = 'fullInclude' | 'exclude' | 'equal' | 'partial';
+
+/** 普通检索：检索对象（与 UI「更多检索条件」一致） */
+export type NormalSearchTarget =
+  | 'ip_port'
+  | 'dstip_dstport'
+  | 'src_dst_dstport'
+  | 'id'
+  | 'name'
+  | 'desc'
+  | 'optimizeType'
+  | 'srcZone'
+  | 'dstZone'
+  | 'action'
+  | 'status'
+  | 'priority';
+
+/** 普通检索：比较运算符（仅 IP/端口/优先级/ID 类检索对象生效） */
+export type NormalCompareOp = '>' | '<' | '=' | '>=' | '<=' | '';
+
+export type SecurityPolicyScoreDimensionKey = 'quality' | 'effectiveness' | 'risk' | 'lowHit';
+
+export type SecurityPolicySeverityMap = Record<string, number>;
+
+export interface SecurityPolicyScoreDimensionSettings {
+  enabled: boolean;
+  weight: number;
+  selectedTypes: string[];
+  severities: SecurityPolicySeverityMap;
+}
+
+export interface SecurityPolicyScoreLevelThresholds {
+  low: number;
+  medium: number;
+  high: number;
+}
+
+export interface SecurityPolicyScoreSettings {
+  quality: SecurityPolicyScoreDimensionSettings;
+  effectiveness: SecurityPolicyScoreDimensionSettings;
+  risk: SecurityPolicyScoreDimensionSettings;
+  lowHit: SecurityPolicyScoreDimensionSettings;
+  scoreLevelThresholds: SecurityPolicyScoreLevelThresholds;
+}
 
 /** 检索条件 */
 export interface SearchParams {
@@ -64,6 +113,14 @@ export interface SearchParams {
   queryText?: string;
   /** 普通检索：单行自由文本（名称、ID、IP、端口、动作、区域、优先级、标签、负责人、专线、档案等） */
   normalQueryText?: string;
+  /** 普通检索：检索对象 */
+  normalSearchTarget?: NormalSearchTarget;
+  /** 普通检索：与检索对象对应的分段输入（顺序与对象定义一致） */
+  normalSegmentValues?: string[];
+  /** 普通检索：全局补充关键字（与各分段并行 AND） */
+  normalKeyword?: string;
+  /** 普通检索：比较运算符 */
+  normalCompareOp?: NormalCompareOp;
   /** 当前检索模式（用于收藏回显） */
   searchMode?: 'normal' | 'advanced';
   policyNameOrId?: string;
@@ -137,6 +194,10 @@ export interface PolicyRow {
   qualityFlags: string[];
   riskFlags?: string[];
   containsAny: boolean;
+  score?: number;
+  lowScoreFlag?: boolean;
+  scoreLevel?: 'healthy' | 'attention' | 'low';
+  scoreMatchedTypes?: string[];
 }
 
 /** 标签统计（生命周期 / 质量 / 风险与合规 / 业务） */

@@ -4,7 +4,7 @@
  * - 标准用法：传 docKey → 读取 /docs/pages/dialogs/{docKey}.md
  * - 兼容页头级整页说明：传 docUrl → 读取任意 public 下路径
  */
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, type Component } from 'vue';
 import { Document } from '@element-plus/icons-vue';
 
 const props = withDefaults(
@@ -17,8 +17,24 @@ const props = withDefaults(
     businessShortName: string;
     /** 覆盖次级弹窗标题（不传则「说明 — businessShortName」） */
     subDialogTitle?: string;
+    /** 触发按钮 tooltip 文案 */
+    tooltipText?: string;
+    /** 触发按钮 aria-label */
+    ariaLabel?: string;
+    /** 触发按钮图标 */
+    triggerIcon?: Component;
+    /** 触发按钮文本；为空时仅显示图标 */
+    buttonText?: string;
+    /** 是否使用圆形按钮 */
+    circle?: boolean;
   }>(),
-  {},
+  {
+    tooltipText: '原型说明',
+    ariaLabel: '',
+    triggerIcon: Document,
+    buttonText: '',
+    circle: true,
+  },
 );
 
 const resolvedUrl = computed(() => {
@@ -30,6 +46,7 @@ const resolvedUrl = computed(() => {
 const innerTitle = computed(
   () => props.subDialogTitle ?? `说明 — ${props.businessShortName}`,
 );
+const triggerAriaLabel = computed(() => props.ariaLabel || props.tooltipText);
 
 const visible = ref(false);
 const content = ref('');
@@ -44,7 +61,15 @@ async function loadDoc() {
   content.value = '';
   loading.value = true;
   try {
-    const res = await fetch(url);
+    const sep = url.includes('?') ? '&' : '?';
+    const latestUrl = `${url}${sep}ts=${Date.now()}`;
+    const res = await fetch(latestUrl, {
+      cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+      },
+    });
     content.value = res.ok ? await res.text() : '# 暂无说明\n当前暂无原型说明文档。';
   } catch {
     content.value = '# 暂无说明\n当前暂无原型说明文档。';
@@ -64,8 +89,16 @@ watch(visible, (v) => {
 
 <template>
   <span class="dialog-prototype-doc">
-    <ElTooltip content="原型说明" placement="bottom">
-      <ElButton size="small" :icon="Document" circle aria-label="原型说明" @click="open" />
+    <ElTooltip :content="tooltipText" placement="bottom">
+      <ElButton
+        size="small"
+        :icon="triggerIcon"
+        :circle="circle"
+        :aria-label="triggerAriaLabel"
+        @click="open"
+      >
+        <template v-if="buttonText">{{ buttonText }}</template>
+      </ElButton>
     </ElTooltip>
     <ElDialog
       v-model="visible"

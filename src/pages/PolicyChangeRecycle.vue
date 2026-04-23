@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { InfoFilled } from '@element-plus/icons-vue';
+import DialogPrototypeDoc from '@/components/DialogPrototypeDoc.vue';
 import PageHeader from '@/components/PageHeader.vue';
 import PageContent from '@/components/PageContent.vue';
 import PolicyChangeHeaderBreadcrumb from '@/components/PolicyChangeHeaderBreadcrumb.vue';
@@ -13,6 +15,14 @@ import PolicyChangeHeaderActions from '@/components/PolicyChangeHeaderActions.vu
       </template>
       <template #actions>
         <PolicyChangeHeaderActions />
+        <DialogPrototypeDoc
+          doc-url="/docs/pages/policy-change/recycle.md"
+          business-short-name="策略回收"
+          sub-dialog-title="页面说明"
+          tooltip-text="页面说明"
+          aria-label="页面说明"
+          :trigger-icon="InfoFilled"
+        />
       </template>
     </PageHeader>
 

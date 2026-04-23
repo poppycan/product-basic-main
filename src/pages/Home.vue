@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import {
+  InfoFilled,
   Monitor,
   BrushFilled,
   ChatLineRound,
@@ -14,6 +15,7 @@ import {
 import { useI18n } from 'vue-i18n';
 import PageHeader from '@/components/PageHeader.vue';
 import PageContent from '@/components/PageContent.vue';
+import DialogPrototypeDoc from '@/components/DialogPrototypeDoc.vue';
 
 const { t } = useI18n();
 const router = useRouter();
@@ -70,6 +72,14 @@ function goToBackupManagement() {
     <PageHeader :title="t('home.title')" :subtitle="t('home.subtitle')" variant="simple">
       <template #actions>
         <ElButton size="small" plain @click="handleGuideEntryClick">使用指南</ElButton>
+        <DialogPrototypeDoc
+          doc-url="/docs/pages/home.md"
+          business-short-name="首页"
+          sub-dialog-title="页面说明"
+          tooltip-text="页面说明"
+          aria-label="页面说明"
+          :trigger-icon="InfoFilled"
+        />
       </template>
     </PageHeader>
 

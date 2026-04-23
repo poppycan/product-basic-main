@@ -2,6 +2,8 @@
 import PageHeader from '@/components/PageHeader.vue';
 import PageContent from '@/components/PageContent.vue';
 import PolicyChangeHeaderActions from '@/components/PolicyChangeHeaderActions.vue';
+import { InfoFilled } from '@element-plus/icons-vue';
+import DialogPrototypeDoc from '@/components/DialogPrototypeDoc.vue';
 </script>
 
 <template>
@@ -9,6 +11,14 @@ import PolicyChangeHeaderActions from '@/components/PolicyChangeHeaderActions.vu
     <PageHeader title="策略变更" subtitle="在此快速进入常用策略操作" variant="simple">
       <template #actions>
         <PolicyChangeHeaderActions />
+        <DialogPrototypeDoc
+          doc-url="/docs/pages/policy-change.md"
+          business-short-name="策略变更"
+          sub-dialog-title="页面说明"
+          tooltip-text="页面说明"
+          aria-label="页面说明"
+          :trigger-icon="InfoFilled"
+        />
       </template>
     </PageHeader>
 

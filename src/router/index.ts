@@ -36,6 +36,12 @@ const routes: RouteRecordRaw[] = [
             meta: { title: 'securityPolicy', showSideNav: true },
           },
           {
+            path: 'hit-analysis',
+            name: 'policy-analysis-hit-analysis',
+            component: () => import('@/pages/PolicyAnalysisHitAnalysis.vue'),
+            meta: { title: 'hitAnalysis', showSideNav: true },
+          },
+          {
             path: 'optimize-log',
             name: 'policy-analysis-optimize-log',
             component: () => import('@/pages/PlaceholderPage.vue'),
@@ -134,8 +140,14 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'device-management',
         name: 'device-management',
-        component: () => import('@/pages/PlaceholderPage.vue'),
+        component: () => import('@/pages/DeviceManagement.vue'),
         meta: { title: 'deviceManagement', showSideNav: true },
+      },
+      {
+        path: 'device-management/interface-route',
+        name: 'device-interface-route',
+        component: () => import('@/pages/DeviceInterfaceRoute.vue'),
+        meta: { title: 'deviceInterfaceRoute', showSideNav: true },
       },
       {
         path: 'tag-manage',

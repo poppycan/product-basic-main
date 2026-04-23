@@ -5,7 +5,10 @@ import { useRoute, useRouter } from 'vue-router';
 const route = useRoute();
 const router = useRouter();
 
-const entries = [{ label: '安全策略', path: '/policy-analysis/security-policy' }];
+const entries = [
+  { label: '安全策略', path: '/policy-analysis/security-policy' },
+  { label: '命中分析', path: '/policy-analysis/hit-analysis' },
+];
 
 const activePath = computed(() => {
   const p = route.path;

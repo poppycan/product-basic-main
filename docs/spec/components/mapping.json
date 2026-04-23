@@ -1,0 +1,132 @@
+{
+  "version": "v1",
+  "updatedAt": "2026-04-17",
+  "description": "公共组件文档映射（src/components）",
+  "components": [
+    {
+      "componentKey": "device-group-panel",
+      "componentPath": "src/components/DeviceGroupPanel.vue",
+      "requirementDocPath": "docs/spec/components/device-group-panel/requirements.md"
+    },
+    {
+      "componentKey": "device-tree-layout-shell",
+      "componentPath": "src/components/DeviceTreeLayoutShell.vue",
+      "requirementDocPath": "docs/spec/components/device-tree-layout-shell/requirements.md"
+    },
+    {
+      "componentKey": "device-tree-multiple",
+      "componentPath": "src/components/设备树.复选.vue",
+      "requirementDocPath": "docs/spec/components/device-tree-multiple/requirements.md"
+    },
+    {
+      "componentKey": "device-tree-panel",
+      "componentPath": "src/components/DeviceTreePanel.vue",
+      "requirementDocPath": "docs/spec/components/device-tree-panel/requirements.md"
+    },
+    {
+      "componentKey": "device-tree-single",
+      "componentPath": "src/components/设备树.单选.vue",
+      "requirementDocPath": "docs/spec/components/device-tree-single/requirements.md"
+    },
+    {
+      "componentKey": "dialog-prototype-doc",
+      "componentPath": "src/components/DialogPrototypeDoc.vue",
+      "requirementDocPath": "docs/spec/components/dialog-prototype-doc/requirements.md"
+    },
+    {
+      "componentKey": "hello-world",
+      "componentPath": "src/components/HelloWorld.vue",
+      "requirementDocPath": "docs/spec/components/hello-world/requirements.md"
+    },
+    {
+      "componentKey": "multi-field-cell",
+      "componentPath": "src/components/MultiFieldCell.vue",
+      "requirementDocPath": "docs/spec/components/multi-field-cell/requirements.md"
+    },
+    {
+      "componentKey": "multi-line-table-cell",
+      "componentPath": "src/components/MultiLineTableCell.vue",
+      "requirementDocPath": "docs/spec/components/multi-line-table-cell/requirements.md"
+    },
+    {
+      "componentKey": "multi-line-table-cell-exports",
+      "componentPath": "src/components/multi-line-table-cell.ts",
+      "requirementDocPath": "docs/spec/components/multi-line-table-cell-exports/requirements.md"
+    },
+    {
+      "componentKey": "nat-ip-kind-field",
+      "componentPath": "src/components/NatIpKindField.vue",
+      "requirementDocPath": "docs/spec/components/nat-ip-kind-field/requirements.md"
+    },
+    {
+      "componentKey": "nat-table-picker-field",
+      "componentPath": "src/components/NatTablePickerField.vue",
+      "requirementDocPath": "docs/spec/components/nat-table-picker-field/requirements.md"
+    },
+    {
+      "componentKey": "navigation-item",
+      "componentPath": "src/components/NavigationItem.vue",
+      "requirementDocPath": "docs/spec/components/navigation-item/requirements.md"
+    },
+    {
+      "componentKey": "page-content",
+      "componentPath": "src/components/PageContent.vue",
+      "requirementDocPath": "docs/spec/components/page-content/requirements.md"
+    },
+    {
+      "componentKey": "page-header",
+      "componentPath": "src/components/PageHeader.vue",
+      "requirementDocPath": "docs/spec/components/page-header/requirements.md"
+    },
+    {
+      "componentKey": "policy-analysis-header-actions",
+      "componentPath": "src/components/PolicyAnalysisHeaderActions.vue",
+      "requirementDocPath": "docs/spec/components/policy-analysis-header-actions/requirements.md"
+    },
+    {
+      "componentKey": "policy-change-adjust-dialog",
+      "componentPath": "src/components/PolicyChangeAdjustDialog.vue",
+      "requirementDocPath": "docs/spec/components/policy-change-adjust-dialog/requirements.md"
+    },
+    {
+      "componentKey": "policy-change-header-actions",
+      "componentPath": "src/components/PolicyChangeHeaderActions.vue",
+      "requirementDocPath": "docs/spec/components/policy-change-header-actions/requirements.md"
+    },
+    {
+      "componentKey": "policy-change-header-breadcrumb",
+      "componentPath": "src/components/PolicyChangeHeaderBreadcrumb.vue",
+      "requirementDocPath": "docs/spec/components/policy-change-header-breadcrumb/requirements.md"
+    },
+    {
+      "componentKey": "policy-change-open-prototype-doc",
+      "componentPath": "src/components/PolicyChangeOpenPrototypeDoc.vue",
+      "requirementDocPath": "docs/spec/components/policy-change-open-prototype-doc/requirements.md"
+    },
+    {
+      "componentKey": "security-policy-device-tree",
+      "componentPath": "src/components/SecurityPolicyDeviceTree.vue",
+      "requirementDocPath": "docs/spec/components/security-policy-device-tree/requirements.md"
+    },
+    {
+      "componentKey": "selection-dialog-picker",
+      "componentPath": "src/components/选择弹窗.vue",
+      "requirementDocPath": "docs/spec/components/selection-dialog-picker/requirements.md"
+    },
+    {
+      "componentKey": "table-cell-field-row",
+      "componentPath": "src/components/TableCellFieldRow.vue",
+      "requirementDocPath": "docs/spec/components/table-cell-field-row/requirements.md"
+    },
+    {
+      "componentKey": "table-column-setting-popover",
+      "componentPath": "src/components/TableColumnSettingPopover.vue",
+      "requirementDocPath": "docs/spec/components/table-column-setting-popover/requirements.md"
+    },
+    {
+      "componentKey": "time-filter-bar",
+      "componentPath": "src/components/TimeFilterBar.vue",
+      "requirementDocPath": "docs/spec/components/time-filter-bar/requirements.md"
+    }
+  ]
+}

@@ -4,6 +4,7 @@ import { InfoFilled } from '@element-plus/icons-vue';
 import { useI18n } from 'vue-i18n';
 import PageHeader from '@/components/PageHeader.vue';
 import PageContent from '@/components/PageContent.vue';
+import DialogPrototypeDoc from '@/components/DialogPrototypeDoc.vue';
 
 interface DemoRow {
   name: string;
@@ -35,10 +36,6 @@ function handleAction(action: 'approve' | 'reject' | 'view', row: DemoRow) {
   console.info(`[demo:${action}]`, row.name);
 }
 
-function handlePageInfo() {
-  console.info('[demo:info] open page description');
-}
-
 function handleBack() {
   console.info('[demo:back] navigate previous');
 }
@@ -54,15 +51,14 @@ function handleBack() {
       @back="handleBack"
     >
       <template #actions>
-        <ElButton
-          size="small"
-          type="primary"
-          link
-          :icon="InfoFilled"
-          @click="handlePageInfo"
-        >
-          页面说明
-        </ElButton>
+        <DialogPrototypeDoc
+          doc-url="/docs/pages/demo.md"
+          business-short-name="示例页面"
+          sub-dialog-title="页面说明"
+          tooltip-text="页面说明"
+          aria-label="页面说明"
+          :trigger-icon="InfoFilled"
+        />
       </template>
     </PageHeader>
 

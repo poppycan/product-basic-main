@@ -100,6 +100,15 @@ export const SIDE_NAV_ITEMS: SideNavItem[] = [
     },
   },
   {
+    id: 'device-management',
+    path: '/device-management',
+    iconSrc: resolveMenuIcon('概览@2x.png'),
+    title: {
+      zh: '设备管理',
+      en: 'Device Management',
+    },
+  },
+  {
     id: 'tenant-detail',
     path: '/tenant-detail',
     iconSrc: resolveMenuIcon('报表@2x.png'),

@@ -6,10 +6,21 @@ import {
   Filter,
   ArrowDown,
   Plus,
+  Upload,
+  UploadFilled,
   QuestionFilled,
   WarningFilled,
 } from '@element-plus/icons-vue';
-import { ElIcon, ElMessage, ElMessageBox } from 'element-plus';
+import {
+  ElIcon,
+  ElMessage,
+  ElMessageBox,
+  ElNotification,
+  type UploadProps,
+  type UploadRawFile,
+  type UploadUserFile,
+} from 'element-plus';
+import * as XLSX from 'xlsx';
 import PageHeader from '@/components/PageHeader.vue';
 import PageContent from '@/components/PageContent.vue';
 import PolicyChangeHeaderBreadcrumb from '@/components/PolicyChangeHeaderBreadcrumb.vue';
@@ -51,9 +62,18 @@ interface OpenRow {
   showRollback: boolean;
   /** 目标防火墙侧状态，用于查看弹窗是否可编辑 */
   deviceStates: DeviceState[];
+  /** Excel 导入后后台异步计算目标防火墙 */
+  firewallCalcPending?: boolean;
+}
+
+interface PersistedImportedOpenRow extends Omit<OpenRow, 'createdAt' | 'endedAt'> {
+  createdAt: string;
+  endedAt: string | null;
 }
 
 const PAGE_SIZE = 10;
+const IMPORTED_POLICY_STORAGE_KEY = 'policyChangeOpen.importedPolicies';
+const IMPORTED_FIREWALL_CALC_DELAY_MS = 2200;
 
 const POLICY_OPEN_DEFAULT_FIELDS: Record<string, ColumnFieldDef[]> = {
   nameStatus: [
@@ -201,6 +221,270 @@ function pad(n: number) {
   return String(n).padStart(2, '0');
 }
 
+function normalizeCell(v: unknown): string {
+  if (v === null || v === undefined) return '';
+  return String(v).trim();
+}
+
+function excelDateToDate(v: number): Date {
+  const utcDays = Math.floor(v - 25569);
+  const utcValue = utcDays * 86400;
+  const fractionalDay = v - Math.floor(v) + 0.0000001;
+  let totalSeconds = Math.floor(86400 * fractionalDay);
+  const seconds = totalSeconds % 60;
+  totalSeconds -= seconds;
+  const hours = Math.floor(totalSeconds / (60 * 60));
+  const minutes = Math.floor(totalSeconds / 60) % 60;
+  const d = new Date(utcValue * 1000);
+  d.setHours(hours);
+  d.setMinutes(minutes);
+  d.setSeconds(seconds);
+  return d;
+}
+
+function normalizeDateTimeInput(v: string): string {
+  return v.replace(/\//g, '-').replace('T', ' ').trim();
+}
+
+function parseValidUntilToDisplay(raw: unknown): string {
+  if (raw === null || raw === undefined || raw === '') return '永久有效';
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const d = excelDateToDate(raw);
+    return formatDateTime(d);
+  }
+  const text = normalizeDateTimeInput(String(raw));
+  if (!text) return '永久有效';
+  const ts = Date.parse(text);
+  return Number.isNaN(ts) ? text : formatDateTime(new Date(ts));
+}
+
+function isValidIPv4(v: string): boolean {
+  const segs = v.split('.');
+  if (segs.length !== 4) return false;
+  return segs.every((seg) => {
+    if (!/^\d{1,3}$/.test(seg)) return false;
+    const num = Number(seg);
+    return num >= 0 && num <= 255;
+  });
+}
+
+function isValidIpToken(token: string): boolean {
+  const t = token.trim();
+  if (!t) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(t)) return isValidIPv4(t);
+  if (/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(t)) {
+    const [ip, mask] = t.split('/');
+    if (!ip || !mask) return false;
+    const maskNum = Number(mask);
+    return isValidIPv4(ip) && maskNum >= 0 && maskNum <= 32;
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}\s*-\s*\d{1,3}(\.\d{1,3}){3}$/.test(t)) {
+    const [startIp, endIp] = t.split('-').map((x) => x.trim());
+    if (!startIp || !endIp) return false;
+    return isValidIPv4(startIp) && isValidIPv4(endIp);
+  }
+  return false;
+}
+
+function validateIpField(value: string): boolean {
+  const text = value.trim();
+  if (!text) return true;
+  const tokens = text
+    .split(/[\n,;]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return false;
+  return tokens.every((token) => isValidIpToken(token));
+}
+
+function validatePortField(value: string): boolean {
+  const text = value.trim();
+  if (!text) return true;
+  const tokens = text
+    .split(/[\n,;]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return false;
+  return tokens.every((token) => {
+    if (/^\d+$/.test(token)) {
+      const p = Number(token);
+      return p >= 1 && p <= 65535;
+    }
+    if (/^\d+\s*-\s*\d+$/.test(token)) {
+      const [a, b] = token.split('-').map((x) => Number(x.trim()));
+      if (a === undefined || b === undefined) return false;
+      return a >= 1 && a <= 65535 && b >= 1 && b <= 65535 && a <= b;
+    }
+    return false;
+  });
+}
+
+function normalizeProtocol(value: string): 'tcpudp' | 'tcp' | 'udp' | 'icmp' | null {
+  const t = value.trim().toLowerCase();
+  if (!t) return 'tcpudp';
+  if (t === 'tcp/udp' || t === 'tcpudp') return 'tcpudp';
+  if (t === 'tcp') return 'tcp';
+  if (t === 'udp') return 'udp';
+  if (t === 'icmp') return 'icmp';
+  return null;
+}
+
+function protocolLabel(v: 'tcpudp' | 'tcp' | 'udp' | 'icmp'): string {
+  const map: Record<'tcpudp' | 'tcp' | 'udp' | 'icmp', string> = {
+    tcpudp: 'TCP_UDP',
+    tcp: 'TCP',
+    udp: 'UDP',
+    icmp: 'ICMP',
+  };
+  return map[v];
+}
+
+function parseServiceField(service: string): {
+  protocol: 'tcpudp' | 'tcp' | 'udp' | 'icmp';
+  port: string;
+} {
+  const s = (service || '').trim();
+  if (!s) return { protocol: 'tcpudp', port: '0.0.0.0' };
+  const [proto, ...rest] = s.split('_');
+  if (!proto) return { protocol: 'tcpudp', port: '0.0.0.0' };
+  const port = rest.join('_').trim() || '0.0.0.0';
+  const protocol = normalizeProtocol(proto) ?? 'tcpudp';
+  return { protocol, port };
+}
+
+function parseRowToRaw(obj: Record<string, unknown>): ImportPolicyRaw {
+  return {
+    策略名称: normalizeCell(obj['策略名称']),
+    源IP: normalizeCell(obj['源IP']),
+    目的IP: normalizeCell(obj['目的IP']),
+    协议: normalizeCell(obj['协议']),
+    端口: normalizeCell(obj['端口']),
+    有效期: parseValidUntilToDisplay(obj['有效期']),
+    备注: normalizeCell(obj['备注']),
+  };
+}
+
+async function parseExcelRows(file: File): Promise<ImportPolicyRaw[]> {
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array' });
+  const firstSheet = wb.SheetNames[0];
+  if (!firstSheet) return [];
+  const ws = wb.Sheets[firstSheet];
+  if (!ws) return [];
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, {
+    defval: '',
+    raw: true,
+  });
+  return rows.map((row) => parseRowToRaw(row));
+}
+
+function validateImportRows(rows: ImportPolicyRaw[]): {
+  validRows: ImportPolicyValid[];
+  invalidRows: ImportPolicyInvalid[];
+} {
+  const validRows: ImportPolicyValid[] = [];
+  const invalidRows: ImportPolicyInvalid[] = [];
+
+  rows.forEach((row, idx) => {
+    const rowNo = idx + 2;
+    const reasons: string[] = [];
+    const src = row.源IP.trim();
+    const dst = row.目的IP.trim();
+    const portRaw = row.端口.trim();
+
+    if (!src && !dst && !portRaw) {
+      reasons.push('源IP、目的IP、端口不能同时为空');
+    }
+    if (!validateIpField(src)) reasons.push('源IP格式不合法或范围越界');
+    if (!validateIpField(dst)) reasons.push('目的IP格式不合法或范围越界');
+    if (!validatePortField(portRaw)) reasons.push('端口格式不合法或范围越界(1-65535)');
+
+    const protocol = normalizeProtocol(row.协议);
+    if (!protocol) reasons.push('协议仅支持 TCP/UDP、TCP、UDP、ICMP');
+
+    const validUntilText = row.有效期.trim();
+    if (validUntilText && validUntilText !== '永久有效') {
+      const ts = Date.parse(normalizeDateTimeInput(validUntilText));
+      if (Number.isNaN(ts)) reasons.push('有效期日期时间格式不合法');
+    }
+
+    if (reasons.length > 0) {
+      invalidRows.push({ rowNo, raw: row, errorReasons: reasons });
+      return;
+    }
+
+    validRows.push({
+      name: row.策略名称.trim(),
+      srcIp: src || '0.0.0.0',
+      dstIp: dst || '0.0.0.0',
+      protocol: protocol ?? 'tcpudp',
+      port: portRaw || '0.0.0.0',
+      validUntil: validUntilText || '永久有效',
+      remark: row.备注.trim(),
+    });
+  });
+
+  return { validRows, invalidRows };
+}
+
+function exportInvalidRowsAsExcel(rows: ImportPolicyInvalid[]) {
+  const data = rows.map((item) => ({
+    行号: item.rowNo,
+    策略名称: item.raw.策略名称,
+    源IP: item.raw.源IP,
+    目的IP: item.raw.目的IP,
+    协议: item.raw.协议,
+    端口: item.raw.端口,
+    有效期: item.raw.有效期,
+    备注: item.raw.备注,
+    错误原因: item.errorReasons.join('；'),
+  }));
+  const ws = XLSX.utils.json_to_sheet(data);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '无效策略');
+  XLSX.writeFile(wb, `策略开通-无效条目-${Date.now()}.xlsx`);
+}
+
+function downloadImportTemplate() {
+  const ws = XLSX.utils.aoa_to_sheet([
+    EXCEL_TEMPLATE_HEADERS as unknown as string[],
+    ['示例策略', '192.168.1.10', '10.0.0.10', 'TCP', '443', '', '示例备注'],
+  ]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '导入模板');
+  XLSX.writeFile(wb, '策略开通-导入模板.xlsx');
+}
+
+function beforeImportUpload(rawFile: UploadRawFile): boolean {
+  const name = rawFile.name.toLowerCase();
+  const ok = name.endsWith('.xlsx') || name.endsWith('.xls');
+  if (!ok) ElMessage.warning('仅支持 Excel 文件（.xlsx/.xls）');
+  return ok;
+}
+
+const handleImportFileChange: UploadProps['onChange'] = (file, fileList) => {
+  importFileList.value = fileList.slice(-1);
+  importCurrentFile.value = (file.raw as File) ?? null;
+  importProgress.value = 0;
+  importValidRows.value = [];
+  importInvalidRows.value = [];
+};
+
+function resetImportDialog() {
+  importLoading.value = false;
+  importProgress.value = 0;
+  importFileList.value = [];
+  importCurrentFile.value = null;
+  importValidRows.value = [];
+  importInvalidRows.value = [];
+}
+
+function cancelImport() {
+  resetImportDialog();
+  importVisible.value = false;
+  ElMessage.info('已取消上传');
+}
+
 function formatDateTime(d: Date) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
@@ -225,7 +509,46 @@ const STATUS_FILTER_OPTIONS: { label: string; value: '' | RowStatus }[] = [
   { label: '已取消', value: 'cancelled' },
 ];
 
+const EXCEL_TEMPLATE_HEADERS = [
+  '策略名称',
+  '源IP',
+  '目的IP',
+  '协议',
+  '端口',
+  '有效期',
+  '备注',
+] as const;
+
+type ExportScope = 'selected' | 'all' | 'page';
+
+interface ImportPolicyRaw {
+  策略名称: string;
+  源IP: string;
+  目的IP: string;
+  协议: string;
+  端口: string;
+  有效期: string;
+  备注: string;
+}
+
+interface ImportPolicyValid {
+  name: string;
+  srcIp: string;
+  dstIp: string;
+  protocol: 'tcpudp' | 'tcp' | 'udp' | 'icmp';
+  port: string;
+  validUntil: string;
+  remark: string;
+}
+
+interface ImportPolicyInvalid {
+  rowNo: number;
+  raw: ImportPolicyRaw;
+  errorReasons: string[];
+}
+
 const addVisible = ref(false);
+const addCurrentRowId = ref('');
 /** 新建弹窗：是否已完成「保存并分析」（目标设备区按钮可用） */
 const addDialogAnalyzed = ref(false);
 /** 开通信息折叠：保存并分析后自动收起 */
@@ -241,6 +564,14 @@ const addPort = ref('');
 const addRemark = ref('');
 const addSrcOwner = ref('');
 const addDstOwner = ref('');
+
+const importVisible = ref(false);
+const importLoading = ref(false);
+const importProgress = ref(0);
+const importFileList = ref<UploadUserFile[]>([]);
+const importCurrentFile = ref<File | null>(null);
+const importValidRows = ref<ImportPolicyValid[]>([]);
+const importInvalidRows = ref<ImportPolicyInvalid[]>([]);
 
 type DeviceExecStatusTag = '待下发' | '下发成功' | '下发失败' | '回撤成功' | '回撤失败';
 
@@ -284,6 +615,7 @@ const ADD_VERIFY_BLOCK_TOOLTIP = [
 ].join('\n');
 
 const addDeviceTableRows = ref<AddDeviceRow[]>([]);
+const deviceRowsByPolicyId = ref<Record<string, AddDeviceRow[]>>({});
 
 const adjustDialogVisible = ref(false);
 const adjustTargetRow = ref<AddDeviceRow | null>(null);
@@ -348,6 +680,7 @@ function displayValidUntilForSave(): string {
 }
 
 function resetAddDialogUi() {
+  addCurrentRowId.value = '';
   addDialogAnalyzed.value = false;
   addOpenInfoNames.value = ['info'];
   addValidUntil.value = 'permanent';
@@ -534,6 +867,84 @@ function buildAddDeviceTableRows(
   ];
 }
 
+function buildDeviceRowsForPolicy(row: Pick<OpenRow, 'id' | 'name' | 'srcIp' | 'dstIp' | 'service' | 'validUntil' | 'remark' | 'deviceStates' | 'firewalls'>) {
+  const now = new Date();
+  const src = row.srcIp.trim() || '0.0.0.0';
+  const dst = row.dstIp.trim() || '0.0.0.0';
+  const service = row.service.trim() || '0.0.0.0';
+  const validUntil = row.validUntil.trim() || '永久有效';
+  const rows = buildAddDeviceTableRows(
+    row.name.trim(),
+    src,
+    dst,
+    service,
+    validUntil,
+    row.remark.trim(),
+    now,
+  );
+  deviceRowsByPolicyId.value[row.id] = rows;
+  return rows;
+}
+
+function getStoredDeviceRows(policyId: string) {
+  return deviceRowsByPolicyId.value[policyId] ?? [];
+}
+
+function ensureViewDeviceRows(row: OpenRow) {
+  const storedRows = getStoredDeviceRows(row.id);
+  if (storedRows.length > 0) return storedRows;
+  if (row.deviceStates.length === 0 && !row.firewalls.trim()) return [];
+  return buildDeviceRowsForPolicy(row);
+}
+
+function resetViewDialogUi() {
+  viewRow.value = null;
+  viewCollapseActive.value = ['open'];
+  viewDeviceTableRows.value = [];
+}
+
+async function manuallyEndPolicy(rowId: string, source: 'add' | 'view') {
+  const target = mockAll.value.find((row) => row.id === rowId);
+  if (!target) {
+    ElMessage.warning('未找到对应策略，请先保存并分析');
+    return;
+  }
+  if (target.rowStatus === 'cancelled') {
+    ElMessage.info('该策略已结束');
+    return;
+  }
+  try {
+    await ElMessageBox.confirm('确定手动结束当前策略？', '手动结束', {
+      type: 'warning',
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+    });
+    const endedAt = new Date();
+    target.rowStatus = 'cancelled';
+    target.endedAt = endedAt;
+    target.showRollback = false;
+    if (source === 'view') {
+      viewRow.value = { ...target };
+    }
+    ElMessage.success('已手动结束');
+  } catch {
+    /* cancel */
+  }
+}
+
+function onAddManualEnd() {
+  if (!addCurrentRowId.value) {
+    ElMessage.warning('请先保存并分析后再手动结束');
+    return;
+  }
+  void manuallyEndPolicy(addCurrentRowId.value, 'add');
+}
+
+function onViewManualEnd() {
+  if (!viewRow.value) return;
+  void manuallyEndPolicy(viewRow.value.id, 'view');
+}
+
 function onAddSaveAnalyze() {
   if (!validateAddOpenPolicyFields()) return;
 
@@ -569,7 +980,7 @@ function onAddSaveAnalyze() {
     deviceStates: ['pending', 'failed'],
   });
 
-  addDeviceTableRows.value = buildAddDeviceTableRows(
+  const deviceRows = buildAddDeviceTableRows(
     policyDisplay,
     src,
     dst,
@@ -578,6 +989,9 @@ function onAddSaveAnalyze() {
     remark,
     now,
   );
+  addCurrentRowId.value = newId;
+  addDeviceTableRows.value = deviceRows;
+  deviceRowsByPolicyId.value[newId] = deviceRows;
 
   addDialogAnalyzed.value = true;
   addOpenInfoNames.value = [];
@@ -591,15 +1005,40 @@ watch(addVisible, (open) => {
 const viewVisible = ref(false);
 const viewRow = ref<OpenRow | null>(null);
 const viewCollapseActive = ref(['open']);
+const viewDeviceTableRows = ref<AddDeviceRow[]>([]);
+const viewPolicyName = ref('');
+const viewSrcIp = ref('');
+const viewDstIp = ref('');
+const viewProtocol = ref<'tcpudp' | 'tcp' | 'udp' | 'icmp'>('tcpudp');
+const viewPort = ref('0.0.0.0');
+const viewAction = ref<'allow' | 'deny'>('allow');
+const viewValidUntilType = ref<'permanent' | 'custom'>('permanent');
+const viewValidEndDate = ref('');
+const viewRemark = ref('');
+const viewSrcOwner = ref('');
+const viewDstOwner = ref('');
 
 const tableRef = ref();
 const selectedRows = ref<OpenRow[]>([]);
+
+const viewDialogTableEmptyText = computed(() =>
+  viewDeviceTableRows.value.length > 0
+    ? '无数据'
+    : '请先填写开通信息并点击「保存并分析」后再查看设备分析结果',
+);
+
+const viewDeviceActionsDisabled = computed(
+  () => viewFormReadonly.value || viewDeviceTableRows.value.length === 0,
+);
 
 const policyTableContainerRef = ref<HTMLElement | null>(null);
 const tableMaxHeight = ref<number | string>(400);
 let tableResizeObserver: ResizeObserver | null = null;
 
 onMounted(() => {
+  scheduleImportedFirewallCalc(
+    mockAll.value.filter((row) => row.changeReason === 'Excel导入' && row.firewallCalcPending),
+  );
   if (!policyTableContainerRef.value) return;
   tableResizeObserver = new ResizeObserver((entries) => {
     const ent = entries[0];
@@ -611,6 +1050,8 @@ onMounted(() => {
 onUnmounted(() => {
   tableResizeObserver?.disconnect();
   tableResizeObserver = null;
+  pendingFirewallCalcTimers.forEach((timerId) => window.clearTimeout(timerId));
+  pendingFirewallCalcTimers.clear();
 });
 
 function indexMethod(index: number) {
@@ -725,6 +1166,211 @@ const mockAll = ref<OpenRow[]>([
   },
 ]);
 
+const pendingFirewallCalcTimers = new Map<string, number>();
+
+function serializeImportedRow(row: OpenRow): PersistedImportedOpenRow {
+  return {
+    ...row,
+    createdAt: row.createdAt.toISOString(),
+    endedAt: row.endedAt ? row.endedAt.toISOString() : null,
+  };
+}
+
+function deserializeImportedRow(row: PersistedImportedOpenRow): OpenRow {
+  return {
+    ...row,
+    createdAt: new Date(row.createdAt),
+    endedAt: row.endedAt ? new Date(row.endedAt) : null,
+  };
+}
+
+function persistImportedRows() {
+  try {
+    const importedRows = mockAll.value
+      .filter((row) => row.changeReason === 'Excel导入')
+      .map((row) => serializeImportedRow(row));
+    if (importedRows.length === 0) {
+      window.localStorage.removeItem(IMPORTED_POLICY_STORAGE_KEY);
+      return;
+    }
+    window.localStorage.setItem(IMPORTED_POLICY_STORAGE_KEY, JSON.stringify(importedRows));
+  } catch (error) {
+    console.warn('persistImportedRows failed', error);
+  }
+}
+
+function restoreImportedRows(): OpenRow[] {
+  try {
+    const raw = window.localStorage.getItem(IMPORTED_POLICY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as PersistedImportedOpenRow[];
+    return parsed.map((row) => deserializeImportedRow(row));
+  } catch (error) {
+    console.warn('restoreImportedRows failed', error);
+    return [];
+  }
+}
+
+function inferFirewallsForImport(row: Pick<OpenRow, 'srcIp' | 'dstIp' | 'service'>) {
+  const candidates = new Set<string>();
+  const src = row.srcIp.toLowerCase();
+  const dst = row.dstIp.toLowerCase();
+  const service = row.service.toUpperCase();
+
+  if (src.includes('10.') || src.includes('172.') || src.includes('192.168.')) {
+    candidates.add('办公出口防火墙');
+  }
+  if (dst.includes('192.168.2.') || dst.includes('/24')) {
+    candidates.add('服务器区防火墙');
+  }
+  if (service.includes('443') || service.includes('8443') || dst.includes('dmz')) {
+    candidates.add('DMZ 边界防火墙');
+  }
+  if (service.includes('22') || service.includes('3389') || dst.includes('172.16.')) {
+    candidates.add('核心区防火墙');
+  }
+  if (candidates.size === 0) {
+    candidates.add('办公出口防火墙');
+  }
+  return Array.from(candidates).join(', ');
+}
+
+function finalizeImportedFirewallCalc(rowId: string) {
+  const target = mockAll.value.find((row) => row.id === rowId);
+  if (!target) return;
+  target.firewalls = inferFirewallsForImport(target);
+  target.firewallCalcPending = false;
+  if (target.deviceStates.length === 0) {
+    target.deviceStates = ['pending'];
+  }
+  pendingFirewallCalcTimers.delete(rowId);
+  persistImportedRows();
+}
+
+function scheduleImportedFirewallCalc(rows: OpenRow[]) {
+  rows.forEach((row) => {
+    if (!row.firewallCalcPending) return;
+    if (pendingFirewallCalcTimers.has(row.id)) return;
+    const timerId = window.setTimeout(() => finalizeImportedFirewallCalc(row.id), IMPORTED_FIREWALL_CALC_DELAY_MS);
+    pendingFirewallCalcTimers.set(row.id, timerId);
+  });
+}
+
+const restoredImportedRows = restoreImportedRows();
+if (restoredImportedRows.length > 0) {
+  const existingIds = new Set(mockAll.value.map((row) => row.id));
+  const mergedImportedRows = restoredImportedRows.filter((row) => !existingIds.has(row.id));
+  if (mergedImportedRows.length > 0) {
+    mockAll.value = [...mergedImportedRows, ...mockAll.value].sort(
+      (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+    );
+  }
+}
+
+watch(
+  mockAll,
+  () => {
+    persistImportedRows();
+  },
+  { deep: true },
+);
+
+function buildOpenRowFromImport(item: ImportPolicyValid, index: number): OpenRow {
+  const now = new Date(Date.now() - index * 1000);
+  return {
+    id: `imp_${Date.now()}_${index}`,
+    name: item.name,
+    rowStatus: 'incomplete',
+    srcIp: item.srcIp,
+    dstIp: item.dstIp,
+    service: `${protocolLabel(item.protocol)}_${item.port}`,
+    action: 'allow',
+    validUntil: item.validUntil || '永久有效',
+    firewalls: '',
+    remark: item.remark,
+    srcOwner: '',
+    dstOwner: '',
+    createdAt: now,
+    endedAt: null,
+    changeSource: 'manual',
+    policyTicket: 'policy',
+    changeReason: 'Excel导入',
+    showRollback: true,
+    deviceStates: [],
+    firewallCalcPending: true,
+  };
+}
+
+function commitImportRows(rows: ImportPolicyValid[]) {
+  if (rows.length === 0) {
+    ElMessage.warning('无可上传的有效策略');
+    return;
+  }
+  importLoading.value = true;
+  importProgress.value = 70;
+  const inserts = rows.map((item, idx) => buildOpenRowFromImport(item, idx));
+  mockAll.value = [...inserts, ...mockAll.value].sort(
+    (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+  );
+  scheduleImportedFirewallCalc(inserts);
+  importProgress.value = 100;
+  importLoading.value = false;
+  ElNotification({
+    title: '导入成功',
+    message: `导入成功${rows.length}条，目标防火墙后台计算中，稍后刷新页面查看！`,
+    type: 'success',
+  });
+  resetImportDialog();
+  importVisible.value = false;
+}
+
+async function startImportUpload() {
+  if (!importCurrentFile.value) {
+    ElMessage.warning('请先选择导入文件');
+    return;
+  }
+  try {
+    importLoading.value = true;
+    importProgress.value = 15;
+    const rows = await parseExcelRows(importCurrentFile.value);
+    importProgress.value = 45;
+    if (rows.length === 0) {
+      importLoading.value = false;
+      importProgress.value = 0;
+      ElNotification({ title: '上传失败', message: 'Excel中未读取到数据', type: 'error' });
+      return;
+    }
+    const { validRows, invalidRows } = validateImportRows(rows);
+    importValidRows.value = validRows;
+    importInvalidRows.value = invalidRows;
+    importLoading.value = false;
+    if (invalidRows.length > 0) {
+      importProgress.value = 0;
+      ElMessage.warning(`发现${invalidRows.length}条无效策略`);
+      return;
+    }
+    importProgress.value = 90;
+    commitImportRows(validRows);
+  } catch (error) {
+    importLoading.value = false;
+    importProgress.value = 0;
+    ElNotification({ title: '上传失败', message: '文件解析失败，请检查模板格式', type: 'error' });
+    console.error(error);
+  }
+}
+
+function skipInvalidAndContinueUpload() {
+  commitImportRows(importValidRows.value);
+}
+
+function downloadInvalidRows() {
+  if (importInvalidRows.value.length === 0) {
+    ElMessage.info('暂无无效条目');
+    return;
+  }
+  exportInvalidRowsAsExcel(importInvalidRows.value);
+}
+
 function inTimeRange(row: OpenRow) {
   if (!dateRange.value || dateRange.value.length < 2) return true;
   const [s, e] = dateRange.value;
@@ -756,6 +1402,10 @@ const filteredRows = computed(() =>
   mockAll.value.filter((row) => inTimeRange(row) && matchStat(row) && matchQuery(row)),
 );
 
+const sortedFilteredRows = computed(() =>
+  [...filteredRows.value].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
+);
+
 const statCounts = computed(() => {
   const inRange = mockAll.value.filter(inTimeRange);
   return {
@@ -768,14 +1418,14 @@ const statCounts = computed(() => {
 
 const currentPage = ref(1);
 
-watch([filteredRows, statFilter, dateRange], () => {
+watch([sortedFilteredRows, statFilter, dateRange], () => {
   currentPage.value = 1;
 });
 
 type PagedRow = (OpenRow & { __empty: false }) | { __empty: true };
 
 const pagedRows = computed((): PagedRow[] => {
-  const list = filteredRows.value;
+  const list = sortedFilteredRows.value;
   const start = (currentPage.value - 1) * PAGE_SIZE;
   const slice = list.slice(start, start + PAGE_SIZE);
   const out: PagedRow[] = slice.map((r) => ({ ...r, __empty: false as const }));
@@ -828,7 +1478,74 @@ const viewFormReadonly = computed(() => (viewRow.value ? isViewReadonly(viewRow.
 
 function openView(row: OpenRow) {
   viewRow.value = { ...row };
+  const parsed = parseServiceField(row.service);
+  viewPolicyName.value = row.name;
+  viewSrcIp.value = row.srcIp || '0.0.0.0';
+  viewDstIp.value = row.dstIp || '0.0.0.0';
+  viewProtocol.value = parsed.protocol;
+  viewPort.value = parsed.port;
+  viewAction.value = row.action;
+  const v = row.validUntil.trim();
+  if (!v || v === '永久有效' || v === '无期限') {
+    viewValidUntilType.value = 'permanent';
+    viewValidEndDate.value = '';
+  } else {
+    viewValidUntilType.value = 'custom';
+    viewValidEndDate.value = v;
+  }
+  viewRemark.value = row.remark;
+  viewSrcOwner.value = row.srcOwner;
+  viewDstOwner.value = row.dstOwner;
+  viewDeviceTableRows.value = ensureViewDeviceRows(row);
   viewVisible.value = true;
+}
+
+function onViewSaveAnalyze() {
+  if (!viewRow.value) return;
+  if (viewFormReadonly.value) {
+    ElMessage.warning('当前状态仅可查看，无法编辑保存');
+    return;
+  }
+  const src = viewSrcIp.value.trim();
+  const dst = viewDstIp.value.trim();
+  const port = viewPort.value.trim();
+  if (!src && !dst && !port) {
+    ElMessage.warning('源IP、目的IP、端口不能同时为空，请至少填写其中一项');
+    return;
+  }
+  if (viewValidUntilType.value === 'custom' && !viewValidEndDate.value.trim()) {
+    ElMessage.warning('请选择结束时间');
+    return;
+  }
+  const srcNormalized = src || '0.0.0.0';
+  const dstNormalized = dst || '0.0.0.0';
+  const portNormalized = port || '0.0.0.0';
+  const validUntil =
+    viewValidUntilType.value === 'permanent' ? '永久有效' : viewValidEndDate.value.trim();
+  const service = `${protocolLabel(viewProtocol.value)}_${portNormalized}`;
+
+  const target = mockAll.value.find((row) => row.id === viewRow.value?.id);
+  if (!target) return;
+  target.name = viewPolicyName.value.trim();
+  target.srcIp = srcNormalized;
+  target.dstIp = dstNormalized;
+  target.service = service;
+  target.action = viewAction.value;
+  target.validUntil = validUntil;
+  target.remark = viewRemark.value.trim();
+  target.srcOwner = viewSrcOwner.value.trim();
+  target.dstOwner = viewDstOwner.value.trim();
+  if (!target.firewalls.trim()) {
+    target.firewalls = '办公出口防火墙, DMZ 边界防火墙';
+  }
+  if (target.deviceStates.length === 0) {
+    target.deviceStates = ['pending', 'failed'];
+  }
+
+  viewDeviceTableRows.value = buildDeviceRowsForPolicy(target);
+
+  viewRow.value = { ...target };
+  ElMessage.success('已保存并分析');
 }
 
 function clearQuery() {
@@ -856,8 +1573,22 @@ function onSelectionChange(rows: OpenRow[]) {
   selectedRows.value = rows.filter((r) => !(r as { __empty?: boolean }).__empty);
 }
 
-function onExport() {
-  ElMessage.success('导出任务已提交（原型占位）');
+const exportLoading = ref(false);
+
+function onExport(scope: ExportScope) {
+  if (scope === 'selected' && selectedRows.value.length === 0) {
+    ElMessage.warning('请先勾选要导出的条目');
+    return;
+  }
+  exportLoading.value = true;
+  const total =
+    scope === 'selected'
+      ? selectedRows.value.length
+      : scope === 'page'
+        ? pagedRows.value.filter((r) => !(r as { __empty?: boolean }).__empty).length
+        : sortedFilteredRows.value.length;
+  exportLoading.value = false;
+  ElMessage.success(`导出任务已提交，共 ${total} 条`);
 }
 
 async function onBatchDelete() {
@@ -1026,14 +1757,26 @@ async function onBatchDelete() {
             >
               新建
             </ElButton>
-            <ElButton
-              type="primary"
-              class="policy-open__btn-primary"
-              :icon="Download"
-              @click="onExport"
+            <ElButton type="primary" class="policy-open__btn-primary" :icon="Upload" @click="importVisible = true"
+              >导入</ElButton
             >
-              导出
-            </ElButton>
+            <ElDropdown @command="onExport">
+              <ElButton
+                type="primary"
+                class="policy-open__btn-primary"
+                :icon="Download"
+                :loading="exportLoading"
+              >
+                导出
+              </ElButton>
+              <template #dropdown>
+                <ElDropdownMenu>
+                  <ElDropdownItem command="selected">选中</ElDropdownItem>
+                  <ElDropdownItem command="all">所有</ElDropdownItem>
+                  <ElDropdownItem command="page">当前页</ElDropdownItem>
+                </ElDropdownMenu>
+              </template>
+            </ElDropdown>
             <ElButton type="danger" :icon="Delete" @click="onBatchDelete">删除</ElButton>
           </div>
           <div class="table-toolbar__right">
@@ -1256,7 +1999,7 @@ async function onBatchDelete() {
             v-model:current-page="currentPage"
             background
             layout="total, prev, pager, next"
-            :total="filteredRows.length"
+            :total="sortedFilteredRows.length"
             :page-size="PAGE_SIZE"
           />
         </div>
@@ -1435,7 +2178,7 @@ async function onBatchDelete() {
                   </ElFormItem>
                 </div>
               </div>
-              <div class="policy-open-add__owner-save-row__right">
+              <div class="policy-open-add__owner-save-row__right policy-open-view__save-row">
                 <ElButton type="primary" size="small" @click="onAddSaveAnalyze">保存并分析</ElButton>
               </div>
             </div>
@@ -1695,9 +2438,64 @@ async function onBatchDelete() {
       </div>
       <template #footer>
         <div class="policy-open-add__footer">
-          <ElButton type="danger" plain size="small">手动结束</ElButton>
+          <ElButton type="danger" plain size="small" @click="onAddManualEnd">手动结束</ElButton>
           <ElButton size="small" @click="addVisible = false">关闭窗口</ElButton>
         </div>
+      </template>
+    </ElDialog>
+
+    <ElDialog v-model="importVisible" width="620px" destroy-on-close @closed="resetImportDialog">
+      <template #header="{ titleId, titleClass }">
+        <div class="dialog-title-with-doc">
+          <span :id="titleId" :class="titleClass">导入策略开通</span>
+          <DialogPrototypeDoc doc-key="policy-change-open-import" business-short-name="策略开通" />
+        </div>
+      </template>
+      <div class="policy-open-import__content">
+        <ElUpload
+          drag
+          action="#"
+          :auto-upload="false"
+          :limit="1"
+          :file-list="importFileList"
+          :before-upload="beforeImportUpload"
+          :on-change="handleImportFileChange"
+        >
+          <ElIcon class="el-icon--upload"><UploadFilled /></ElIcon>
+          <div class="el-upload__text">将 Excel 文件拖拽到此处，或 <em>点击上传</em></div>
+          <template #tip>
+            <div class="el-upload__tip">仅支持 .xlsx / .xls</div>
+          </template>
+        </ElUpload>
+
+        <div class="policy-open-import__actions-row">
+          <ElButton link type="primary" @click="downloadImportTemplate">下载 Excel 导入模板</ElButton>
+          <div
+            v-if="importInvalidRows.length"
+            class="policy-open-import__invalid-tip"
+          >
+            <span>发现{{ importInvalidRows.length }}条无效策略</span>
+            <ElButton link type="primary" :icon="Download" @click="downloadInvalidRows" />
+          </div>
+        </div>
+
+        <ElProgress
+          v-if="importLoading || importProgress > 0"
+          :percentage="importProgress"
+          :status="importProgress === 100 ? 'success' : undefined"
+        />
+      </div>
+      <template #footer>
+        <ElButton @click="cancelImport">取消</ElButton>
+        <ElButton
+          v-if="importInvalidRows.length"
+          type="warning"
+          :disabled="importValidRows.length === 0"
+          @click="skipInvalidAndContinueUpload"
+        >
+          跳过无效条目继续上传
+        </ElButton>
+        <ElButton type="primary" :loading="importLoading" @click="startImportUpload">开始上传</ElButton>
       </template>
     </ElDialog>
 
@@ -1736,97 +2534,376 @@ async function onBatchDelete() {
       @save="onAdjustDialogSave"
     />
 
-    <!-- 查看：与添加同结构，按设备状态只读或可编辑 -->
+    <!-- 查看：回显开通信息与目标设备，按设备状态控制是否可编辑 -->
     <ElDialog
       v-model="viewVisible"
       title="查看"
-      width="720px"
+      width="1120px"
+      class="policy-open-add-dialog"
+      align-center
       destroy-on-close
-      @closed="viewRow = null"
+      @closed="resetViewDialogUi"
     >
-      <template v-if="viewRow">
-        <ElAlert
-          v-if="viewFormReadonly"
-          type="info"
-          :closable="false"
-          show-icon
-          class="policy-open__view-tip"
-        >
-          目标防火墙已存在下发成功、回撤成功或回撤失败状态，本单仅可查看。
-        </ElAlert>
-        <ElAlert v-else type="success" :closable="false" show-icon class="policy-open__view-tip">
-          设备仅为待下发或下发失败，可编辑开通信息。
-        </ElAlert>
-        <ElCollapse v-model="viewCollapseActive">
-          <ElCollapseItem title="开通信息" name="open">
-            <ElForm label-width="100px">
-              <ElFormItem label="名称">
-                <ElInput
-                  v-model="viewRow.name"
-                  maxlength="32"
-                  show-word-limit
-                  placeholder="非必填"
-                  :disabled="viewFormReadonly"
-                />
-              </ElFormItem>
-              <ElFormItem label="源地址">
-                <ElInput
-                  v-model="viewRow.srcIp"
-                  type="textarea"
-                  :rows="2"
-                  placeholder="不填列表为 any"
-                  :disabled="viewFormReadonly"
-                />
-              </ElFormItem>
-              <ElFormItem label="目的地址">
-                <ElInput
-                  v-model="viewRow.dstIp"
-                  type="textarea"
-                  :rows="2"
-                  :disabled="viewFormReadonly"
-                />
-              </ElFormItem>
-              <ElFormItem label="协议">
-                <ElRadioGroup model-value="tcp" :disabled="viewFormReadonly">
-                  <ElRadio label="tcpudp">TCP/UDP</ElRadio>
-                  <ElRadio label="tcp">TCP</ElRadio>
-                  <ElRadio label="udp">UDP</ElRadio>
-                  <ElRadio label="icmp">ICMP</ElRadio>
-                </ElRadioGroup>
-              </ElFormItem>
-              <ElFormItem label="端口">
-                <ElInput
-                  v-model="viewRow.service"
-                  placeholder="如 TCP_80"
-                  :disabled="viewFormReadonly"
-                />
-              </ElFormItem>
-              <ElFormItem label="动作">
-                <ElRadioGroup v-model="viewRow.action" :disabled="viewFormReadonly">
-                  <ElRadio label="allow">允许</ElRadio>
-                  <ElRadio label="deny">拒绝</ElRadio>
-                </ElRadioGroup>
-              </ElFormItem>
-              <ElFormItem label="有效期">
-                <ElInput v-model="viewRow.validUntil" :disabled="viewFormReadonly" />
-              </ElFormItem>
-              <ElFormItem label="备注">
-                <ElInput
-                  v-model="viewRow.remark"
-                  type="textarea"
-                  :rows="2"
-                  :disabled="viewFormReadonly"
-                />
-              </ElFormItem>
-              <ElFormItem label="源IP负责人">
-                <ElInput v-model="viewRow.srcOwner" :disabled="viewFormReadonly" />
-              </ElFormItem>
-              <ElFormItem label="目的IP负责人">
-                <ElInput v-model="viewRow.dstOwner" :disabled="viewFormReadonly" />
-              </ElFormItem>
-            </ElForm>
-          </ElCollapseItem>
-        </ElCollapse>
+      <div v-if="viewRow" class="policy-open-add__body policy-open-view__body">
+          <div class="policy-open-add__panel policy-open-add__panel--openinfo">
+            <ElCollapse v-model="viewCollapseActive" class="policy-open-view__collapse">
+              <ElCollapseItem name="open">
+                <template #title>
+                  <span class="policy-open-add__section-title">开通信息</span>
+                </template>
+                <ElForm label-width="108px" label-position="right" size="small" class="policy-open-view__form">
+                  <ElFormItem label="策略名称">
+                    <ElInput
+                      v-model="viewPolicyName"
+                      maxlength="32"
+                      show-word-limit
+                      placeholder="非必填"
+                      :disabled="viewFormReadonly"
+                    />
+                  </ElFormItem>
+                  <div class="policy-open-add__two-cols">
+                    <ElFormItem class="policy-open-add__form-item-grow">
+                      <template #label>
+                        <span class="policy-open-add__label-with-help">
+                          源IP
+                          <ElTooltip :content="ADD_FORM_IP_TOOLTIP" placement="top" :show-after="200">
+                            <ElIcon class="policy-open-add__help-icon"><QuestionFilled /></ElIcon>
+                          </ElTooltip>
+                        </span>
+                      </template>
+                      <ElInput
+                        v-model="viewSrcIp"
+                        type="textarea"
+                        :autosize="{ minRows: 2, maxRows: 3 }"
+                        maxlength="528"
+                        show-word-limit
+                        :disabled="viewFormReadonly"
+                      />
+                    </ElFormItem>
+                    <ElFormItem class="policy-open-add__form-item-grow">
+                      <template #label>
+                        <span class="policy-open-add__label-with-help">
+                          目的IP
+                          <ElTooltip :content="ADD_FORM_IP_TOOLTIP" placement="top" :show-after="200">
+                            <ElIcon class="policy-open-add__help-icon"><QuestionFilled /></ElIcon>
+                          </ElTooltip>
+                        </span>
+                      </template>
+                      <ElInput
+                        v-model="viewDstIp"
+                        type="textarea"
+                        :autosize="{ minRows: 2, maxRows: 3 }"
+                        maxlength="528"
+                        show-word-limit
+                        :disabled="viewFormReadonly"
+                      />
+                    </ElFormItem>
+                  </div>
+                  <div class="policy-open-add__proto-port">
+                    <ElFormItem required class="policy-open-add__proto">
+                      <template #label>
+                        <span>协议</span>
+                      </template>
+                      <ElSelect v-model="viewProtocol" style="width: 100%" :disabled="viewFormReadonly">
+                        <ElOption label="TCP/UDP" value="tcpudp" />
+                        <ElOption label="TCP" value="tcp" />
+                        <ElOption label="UDP" value="udp" />
+                        <ElOption label="ICMP" value="icmp" />
+                      </ElSelect>
+                    </ElFormItem>
+                    <ElFormItem class="policy-open-add__port">
+                      <template #label>
+                        <span class="policy-open-add__label-with-help">
+                          端口
+                          <ElTooltip
+                            placement="top-start"
+                            :show-after="200"
+                            popper-class="policy-open-add__port-tooltip"
+                          >
+                            <template #content>
+                              <div class="policy-open-add__tip-multiline">{{ ADD_FORM_PORT_TOOLTIP_LINES }}</div>
+                            </template>
+                            <ElIcon class="policy-open-add__help-icon"><QuestionFilled /></ElIcon>
+                          </ElTooltip>
+                        </span>
+                      </template>
+                      <ElInput v-model="viewPort" maxlength="512" show-word-limit :disabled="viewFormReadonly" />
+                    </ElFormItem>
+                  </div>
+                  <ElFormItem label="动作">
+                    <ElRadioGroup v-model="viewAction" :disabled="viewFormReadonly">
+                      <ElRadio label="allow">允许</ElRadio>
+                      <ElRadio label="deny">拒绝</ElRadio>
+                    </ElRadioGroup>
+                  </ElFormItem>
+                  <ElFormItem required>
+                    <template #label>
+                      <span>有效期</span>
+                    </template>
+                    <div class="policy-open-add__validity-row">
+                      <ElRadioGroup v-model="viewValidUntilType" :disabled="viewFormReadonly">
+                        <ElRadio label="permanent">永久</ElRadio>
+                        <ElRadio label="custom">自定义</ElRadio>
+                      </ElRadioGroup>
+                      <div v-if="viewValidUntilType === 'custom'" class="policy-open-add__validity-end">
+                        <span class="policy-open-add__validity-end-label">结束时间</span>
+                        <ElDatePicker
+                          v-model="viewValidEndDate"
+                          type="datetime"
+                          placeholder="选择结束时间"
+                          format="YYYY-MM-DD HH:mm:ss"
+                          value-format="YYYY-MM-DD HH:mm:ss"
+                          style="width: 220px"
+                          :disabled="viewFormReadonly"
+                        />
+                      </div>
+                    </div>
+                  </ElFormItem>
+                  <ElFormItem>
+                    <template #label>
+                      <span class="policy-open-add__label-with-help">
+                        策略备注
+                        <ElTooltip
+                          placement="top-start"
+                          :show-after="200"
+                          popper-class="policy-open-add__remark-tooltip"
+                        >
+                          <template #content>
+                            <div class="policy-open-add__tip-multiline">{{ ADD_FORM_REMARK_TOOLTIP_LINES }}</div>
+                          </template>
+                          <ElIcon class="policy-open-add__help-icon"><QuestionFilled /></ElIcon>
+                        </ElTooltip>
+                      </span>
+                    </template>
+                    <ElInput v-model="viewRemark" maxlength="255" show-word-limit :disabled="viewFormReadonly" />
+                  </ElFormItem>
+
+                  <div class="policy-open-add__owner-save-row">
+                    <div class="policy-open-add__owner-save-row__left">
+                      <div class="policy-open-add__owner-row">
+                        <ElFormItem class="policy-open-add__form-item-grow">
+                          <template #label>
+                            <span class="policy-open-add__label-with-help">
+                              源IP负责人
+                              <ElTooltip content="源IP资产负责人" placement="top" :show-after="200">
+                                <ElIcon class="policy-open-add__help-icon"><QuestionFilled /></ElIcon>
+                              </ElTooltip>
+                            </span>
+                          </template>
+                          <ElInput v-model="viewSrcOwner" :disabled="viewFormReadonly" />
+                        </ElFormItem>
+                        <ElFormItem class="policy-open-add__form-item-grow">
+                          <template #label>
+                            <span class="policy-open-add__label-with-help">
+                              目的IP负责人
+                              <ElTooltip content="目的IP资产负责人" placement="top" :show-after="200">
+                                <ElIcon class="policy-open-add__help-icon"><QuestionFilled /></ElIcon>
+                              </ElTooltip>
+                            </span>
+                          </template>
+                          <ElInput v-model="viewDstOwner" :disabled="viewFormReadonly" />
+                        </ElFormItem>
+                      </div>
+                    </div>
+                    <div class="policy-open-add__owner-save-row__right policy-open-view__save-row">
+                      <ElButton type="primary" size="small" :disabled="viewFormReadonly" @click="onViewSaveAnalyze">
+                        保存并分析
+                      </ElButton>
+                    </div>
+                  </div>
+                </ElForm>
+              </ElCollapseItem>
+            </ElCollapse>
+          </div>
+
+          <div class="policy-open-add__panel policy-open-add__panel--devices">
+            <div class="policy-open-add__panel-head">
+              <span class="policy-open-add__section-title">开通目标设备</span>
+            </div>
+            <div class="table-toolbar policy-open-add__device-toolbar">
+              <ElButton type="primary" size="small" :disabled="viewDeviceActionsDisabled">调整目标设备</ElButton>
+              <ElButton type="primary" size="small" :disabled="viewDeviceActionsDisabled">下发配置命令</ElButton>
+              <ElButton type="primary" size="small" :disabled="viewDeviceActionsDisabled">回撤</ElButton>
+            </div>
+            <div class="policy-table-container policy-open-add__table-wrap">
+              <ElTable
+                :data="viewDeviceTableRows"
+                border
+                stripe
+                max-height="420"
+                :empty-text="viewDialogTableEmptyText"
+              >
+                <ElTableColumn type="index" label="序号" width="56" fixed="left" />
+                <ElTableColumn label="目标防火墙" min-width="120">
+                  <template #default="{ row }">
+                    <ElTooltip placement="top" :show-after="300" :disabled="!row.firewall" :content="row.firewall">
+                      <div class="policy-open-add__cell-clamp2">{{ row.firewall }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="策略名称" min-width="110">
+                  <template #default="{ row }">
+                    <ElTooltip placement="top" :show-after="300" :disabled="!row.policyName" :content="row.policyName">
+                      <div class="policy-open-add__cell-clamp2">{{ row.policyName }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="源" min-width="100">
+                  <template #default="{ row }">
+                    <ElTooltip placement="top" :show-after="300" :disabled="!row.src" :content="row.src">
+                      <div class="policy-open-add__cell-clamp2">{{ row.src }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="目的" min-width="100">
+                  <template #default="{ row }">
+                    <ElTooltip placement="top" :show-after="300" :disabled="!row.dst" :content="row.dst">
+                      <div class="policy-open-add__cell-clamp2">{{ row.dst }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="服务" min-width="88">
+                  <template #default="{ row }">
+                    <ElTooltip placement="top" :show-after="300" :disabled="!row.service" :content="row.service">
+                      <div class="policy-open-add__cell-clamp2">{{ row.service }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="动作" width="72" align="center">
+                  <template #default="{ row }">
+                    <span class="cell-line">{{ row.action }}</span>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="有效期" min-width="96">
+                  <template #default="{ row }">
+                    <ElTooltip placement="top" :show-after="300" :disabled="!row.validUntil" :content="row.validUntil">
+                      <div class="policy-open-add__cell-clamp2">{{ row.validUntil }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="分析结果" width="108" align="center">
+                  <template #default="{ row }">
+                    <ElTag v-if="row.analysisResult === 'none'" type="info" effect="light" size="small">
+                      无需开通
+                    </ElTag>
+                    <ElTag v-else type="danger" effect="light" size="small">需要开通</ElTag>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="开通方式" min-width="96">
+                  <template #default="{ row }">
+                    <ElTooltip placement="top" :show-after="300" :disabled="!row.openMethod" :content="row.openMethod">
+                      <div class="policy-open-add__cell-clamp2">{{ row.openMethod }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="分析异常项" min-width="100">
+                  <template #default="{ row }">
+                    <ElTooltip placement="top" :show-after="300" :disabled="!row.abnormal" :content="row.abnormal">
+                      <div class="policy-open-add__cell-clamp2 policy-open-add__abnormal">{{ row.abnormal }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="执行状态" width="168" align="left">
+                  <template #default="{ row }">
+                    <div class="policy-open-add__exec-cell">
+                      <div>
+                        <ElTag size="small" effect="plain" :type="execStatusTagType(row.execStatusTag)">
+                          {{ row.execStatusTag }}
+                        </ElTag>
+                      </div>
+                      <div class="policy-open-add__exec-time-row">
+                        <span class="policy-open-add__exec-time-txt">{{ row.execStatusTime }}</span>
+                        <span
+                          v-if="row.verifyNeedManual && !row.verifyManualOk && !viewFormReadonly"
+                          class="policy-open-add__verify-icon"
+                          @click.stop="onManualVerifyDevice(row)"
+                        >
+                          <ElTooltip content="手动校验" placement="top">
+                            <ElIcon :size="16" color="var(--el-color-warning)">
+                              <WarningFilled />
+                            </ElIcon>
+                          </ElTooltip>
+                        </span>
+                      </div>
+                    </div>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="备注" min-width="72">
+                  <template #default="{ row }">
+                    <ElTooltip placement="top" :show-after="300" :disabled="!row.remark" :content="row.remark">
+                      <div class="policy-open-add__cell-clamp2">{{ row.remark }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn min-width="160">
+                  <template #header>
+                    <span class="policy-open-add__th-with-tip">
+                      验证提示
+                      <ElTooltip placement="top-start" :show-after="200" popper-class="policy-open-add__verify-tooltip">
+                        <template #content>
+                          <div class="policy-open-add__tip-multiline">{{ ADD_VERIFY_BLOCK_TOOLTIP }}</div>
+                        </template>
+                        <ElIcon class="policy-open-add__help-icon"><QuestionFilled /></ElIcon>
+                      </ElTooltip>
+                    </span>
+                  </template>
+                  <template #default="{ row }">
+                    <ElTooltip placement="top" :show-after="300" :disabled="!row.verifyHint" :content="row.verifyHint">
+                      <div class="policy-open-add__cell-clamp2">{{ row.verifyHint }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="错误信息" min-width="140">
+                  <template #default="{ row }">
+                    <ElTooltip v-if="row.errorInfo" :content="row.errorInfo" placement="top" :show-after="300">
+                      <div class="policy-open-add__error-cell">{{ row.errorInfo }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="创建时间" min-width="156">
+                  <template #default="{ row }">
+                    <ElTooltip placement="top" :show-after="300" :disabled="!row.createdAt" :content="row.createdAt">
+                      <div class="policy-open-add__cell-clamp2">{{ row.createdAt }}</div>
+                    </ElTooltip>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="操作" width="100" fixed="right" align="center" class-name="op-column">
+                  <template #default="{ row }">
+                    <span class="op-cell">
+                      <ElButton type="primary" link size="small" :disabled="viewFormReadonly" @click="openAdjustDialog(row)">
+                        调整
+                      </ElButton>
+                      <ElTooltip
+                        v-if="row.verifyBlockIssuance"
+                        :content="ADD_VERIFY_BLOCK_TOOLTIP"
+                        placement="top"
+                        popper-class="policy-open-add__verify-tooltip"
+                      >
+                        <span class="policy-open-add__issue-wrap">
+                          <ElButton type="primary" link size="small" disabled>下发</ElButton>
+                        </span>
+                      </ElTooltip>
+                      <ElButton v-else type="primary" link size="small" :disabled="viewFormReadonly">下发</ElButton>
+                    </span>
+                  </template>
+                </ElTableColumn>
+              </ElTable>
+            </div>
+          </div>
+      </div>
+      <template #footer>
+        <div class="policy-open-add__footer">
+          <ElButton
+            type="danger"
+            plain
+            size="small"
+            :disabled="!viewRow || viewRow.rowStatus === 'cancelled'"
+            @click="onViewManualEnd"
+          >
+            手动结束
+          </ElButton>
+          <ElButton size="small" @click="viewVisible = false">关闭窗口</ElButton>
+        </div>
       </template>
     </ElDialog>
   </section>
@@ -1998,6 +3075,81 @@ async function onBatchDelete() {
 
 .policy-open__view-tip {
   margin-bottom: 12px;
+}
+
+.policy-open-import__content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.policy-open-import__actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.policy-open-import__invalid-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--el-color-danger);
+  font-size: 13px;
+}
+
+.policy-open-view__collapse {
+  border: none;
+  --el-collapse-header-height: 32px;
+}
+
+.policy-open-view__collapse :deep(.el-collapse-item__header) {
+  align-items: center;
+  min-height: 30px;
+  height: auto;
+  line-height: 1.3;
+  padding: 4px 8px;
+  border: none;
+  background: var(--el-fill-color-light);
+  border-radius: 8px 8px 0 0;
+}
+
+.policy-open-view__collapse :deep(.el-collapse-item__arrow) {
+  margin: 0 6px 0 0;
+}
+
+.policy-open-view__collapse :deep(.el-collapse-item__wrap) {
+  border: none;
+}
+
+.policy-open-view__collapse :deep(.el-collapse-item__content) {
+  border: 1px solid var(--el-border-color-lighter);
+  border-top: none;
+  border-radius: 0 0 8px 8px;
+  padding: 12px 14px 14px;
+}
+
+.policy-open-view__save-row {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  padding-top: 0;
+  border-top: none;
+  padding-bottom: 0;
+  min-height: 32px;
+}
+
+.policy-open-view__form .policy-open-add__owner-save-row,
+.policy-open-add__form .policy-open-add__owner-save-row {
+  align-items: center;
+  margin-top: 0;
+  padding-top: 6px;
+}
+
+.policy-open-view__form .policy-open-add__owner-save-row__right,
+.policy-open-add__form .policy-open-add__owner-save-row__right {
+  padding-bottom: 0;
 }
 
 /* —— 新建「策略开通」弹窗 —— */

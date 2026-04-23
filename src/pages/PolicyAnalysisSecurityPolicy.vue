@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
 import {
   ElButton,
   ElDialog,
@@ -46,6 +46,7 @@ import {
   DArrowRight,
   Rank,
 } from '@element-plus/icons-vue';
+import DeviceTreeLayoutShell from '@/components/DeviceTreeLayoutShell.vue';
 import PageContent from '@/components/PageContent.vue';
 import SecurityPolicyDeviceTree from '@/components/SecurityPolicyDeviceTree.vue';
 import {
@@ -56,6 +57,8 @@ import {
   computeNormalFieldStats,
   policyRowMatchesFieldLabel,
   tokenizeQuery,
+  normalCompareOpEnabledForTarget,
+  resolveNormalFieldDistributionMode,
 } from '@/api/mock/security-policy';
 import type { BusinessTagItem } from '@/api/mock/security-policy';
 import type {
@@ -64,10 +67,13 @@ import type {
   SearchParams,
   TagFilterItem,
   CommonSearchItem,
+  NormalSearchTarget,
+  NormalCompareOp,
 } from '@/types/security-policy';
 
 const STORAGE_KEY = 'securityPolicy.commonSearches';
 const MAX_COMMON = 5;
+const scoreSettingsVersion = inject<Ref<number>>('securityPolicyScoreSettingsVersion', ref(0));
 
 // ---------- 左侧设备树（组件：SecurityPolicyDeviceTree） ----------
 const selectedDeviceIds = ref<string[]>([]);
@@ -84,8 +90,147 @@ interface AdvancedField {
 const searchMode = ref<'normal' | 'advanced'>('normal');
 /** 普通/高级共用：普通为自由文本；高级为字段构建表达式 */
 const searchInput = ref('');
+
+const NORMAL_SEARCH_TARGET_OPTIONS: { value: NormalSearchTarget; label: string }[] = [
+  { value: 'ip_port', label: 'IP+端口' },
+  { value: 'dstip_dstport', label: '目的IP+目的端口' },
+  { value: 'src_dst_dstport', label: '源IP+目的IP+目的端口' },
+  { value: 'id', label: 'ID' },
+  { value: 'name', label: '名称' },
+  { value: 'desc', label: '描述' },
+  { value: 'optimizeType', label: '优化类型' },
+  { value: 'srcZone', label: '源区域' },
+  { value: 'dstZone', label: '目的区域' },
+  { value: 'action', label: '动作' },
+  { value: 'status', label: '状态' },
+  { value: 'priority', label: '优先级' },
+];
+
+const NORMAL_COMPARE_OP_OPTIONS: { value: NormalCompareOp; label: string }[] = [
+  { value: '>', label: '>' },
+  { value: '<', label: '<' },
+  { value: '=', label: '=' },
+  { value: '>=', label: '≥' },
+  { value: '<=', label: '≤' },
+];
+
+const normalSearchTarget = ref<NormalSearchTarget>('ip_port');
+const normalSegmentValues = ref<string[]>(['', '']);
+const normalKeyword = ref('');
+const normalCompareOp = ref<NormalCompareOp>('');
+
+function segmentCountForTarget(t: NormalSearchTarget): number {
+  if (t === 'ip_port' || t === 'dstip_dstport') return 2;
+  if (t === 'src_dst_dstport') return 3;
+  return 1;
+}
+
+const normalSegmentFieldDefs = computed(() => {
+  const t = normalSearchTarget.value;
+  if (t === 'ip_port') {
+    return [
+      { key: 'ip', label: 'IP', placeholder: '支持 IP、IP1–IP2、IP/24、多值' },
+      { key: 'port', label: '端口', placeholder: '支持端口、端口区间、多值' },
+    ];
+  }
+  if (t === 'dstip_dstport') {
+    return [
+      { key: 'dstIp', label: '目的IP', placeholder: '支持 IP、IP1–IP2、IP/24、多值' },
+      { key: 'port', label: '目的端口', placeholder: '支持端口、区间、多值' },
+    ];
+  }
+  if (t === 'src_dst_dstport') {
+    return [
+      { key: 'srcIp', label: '源IP', placeholder: '支持 IP、IP1–IP2、IP/24、多值' },
+      { key: 'dstIp', label: '目的IP', placeholder: '支持 IP、IP1–IP2、IP/24、多值' },
+      { key: 'port', label: '目的端口', placeholder: '支持端口、区间、多值' },
+    ];
+  }
+  const one = (label: string, ph: string) => [{ key: 'v', label, placeholder: ph }];
+  switch (t) {
+    case 'id':
+      return one('ID', '策略 ID');
+    case 'name':
+      return one('名称', '策略名称关键字');
+    case 'desc':
+      return one('描述', '备注/描述关键字');
+    case 'optimizeType':
+      return one('优化类型', '质量/风险标签关键字');
+    case 'srcZone':
+      return one('源区域', '源区域关键字');
+    case 'dstZone':
+      return one('目的区域', '目的区域关键字');
+    case 'action':
+      return one('动作', '允许 / 拒绝');
+    case 'status':
+      return one('状态', '启用 / 停用');
+    case 'priority':
+      return one('优先级', '数字');
+    default:
+      return one('值', '关键字');
+  }
+});
+
+const normalCompareOpEnabled = computed(() => normalCompareOpEnabledForTarget(normalSearchTarget.value));
+
+watch(normalSearchTarget, (t) => {
+  const n = segmentCountForTarget(t);
+  const cur = normalSegmentValues.value;
+  normalSegmentValues.value = Array.from({ length: n }, (_, i) => cur[i] ?? '');
+  if (!normalCompareOpEnabled.value) normalCompareOp.value = '';
+});
+
+watch(normalCompareOpEnabled, (en) => {
+  if (!en) normalCompareOp.value = '';
+});
+
+function buildNormalQueryFingerprint(): string {
+  const parts = [
+    ...normalSegmentValues.value.map((s) => (s ?? '').trim()).filter(Boolean),
+    (normalKeyword.value ?? '').trim(),
+  ].filter(Boolean);
+  return parts.join(' ');
+}
+
+const normalHasAnyInput = computed(
+  () => !!(normalKeyword.value.trim() || normalSegmentValues.value.some((s) => (s ?? '').trim()))
+);
+
 const anyMode = ref<SearchParams['anyMode']>('');
 const matchMode = ref<SearchParams['matchMode']>('partial');
+
+/** 「更多检索条件」弹窗：受控 + 草稿，仅点「确定」写回 */
+const moreSearchPopoverVisible = ref(false);
+const draftMatchMode = ref<SearchParams['matchMode']>('partial');
+const draftNormalSearchTarget = ref<NormalSearchTarget>('ip_port');
+const draftNormalCompareOp = ref<NormalCompareOp>('');
+const draftAnyMode = ref<SearchParams['anyMode']>('');
+const draftNormalCompareOpEnabled = computed(() =>
+  normalCompareOpEnabledForTarget(draftNormalSearchTarget.value)
+);
+watch(draftNormalSearchTarget, (t) => {
+  if (!normalCompareOpEnabledForTarget(t)) draftNormalCompareOp.value = '';
+});
+function syncMoreSearchDraft() {
+  draftMatchMode.value = matchMode.value;
+  draftAnyMode.value = anyMode.value;
+  draftNormalSearchTarget.value = normalSearchTarget.value;
+  draftNormalCompareOp.value = normalCompareOp.value;
+}
+watch(moreSearchPopoverVisible, (v) => {
+  if (v) syncMoreSearchDraft();
+});
+function onMoreSearchConfirm() {
+  matchMode.value = draftMatchMode.value;
+  normalSearchTarget.value = draftNormalSearchTarget.value;
+  normalCompareOp.value = draftNormalCompareOpEnabled.value ? draftNormalCompareOp.value : '';
+  anyMode.value = draftAnyMode.value;
+  moreSearchPopoverVisible.value = false;
+}
+function onMoreSearchClose() {
+  moreSearchPopoverVisible.value = false;
+}
+
 /** 从收藏回显高级表达式时，在尚未重建 token 前用于检索 */
 const appliedAdvancedQueryRef = ref<string | null>(null);
 const tagFilters = ref<TagFilterItem[]>([]);
@@ -210,22 +355,22 @@ const matchModeOptions: {
   {
     value: 'fullInclude',
     label: '全包含',
-    desc: '检索条件全部体现在结果条目中，检索条件范围≤结果条目范围',
+    desc: '结果须覆盖全部输入条件，结果范围包含检索范围。',
   },
   {
     value: 'exclude',
-    label: '排除条件',
-    desc: '结果条目完全排除所输入的检索条件',
+    label: '全部排除',
+    desc: '结果排除所有输入条件。',
   },
   {
     value: 'equal',
-    label: '相等',
-    desc: '检索条件与结果条目完全一致',
+    label: '精准匹配',
+    desc: '结果与输入条件完全一致。',
   },
   {
     value: 'partial',
     label: '部分匹配',
-    desc: '结果条目满足检索条件中的任意一项',
+    desc: '任一输入条件命中即算匹配（默认、最宽）。',
   },
 ];
 
@@ -236,10 +381,13 @@ const rowsForFieldStats = computed(() => {
 });
 
 const normalFieldStats = computed(() => {
-  if (searchMode.value !== 'normal') return [] as { label: string; count: number }[];
-  const q = searchInput.value.trim();
-  if (!q) return [];
-  return computeNormalFieldStats(rowsForFieldStats.value, q);
+  if (searchMode.value !== 'normal') return [] as { label: string; count: number; showCount?: boolean }[];
+  if (!normalHasAnyInput.value) return [];
+  return computeNormalFieldStats(rowsForFieldStats.value, {
+    target: normalSearchTarget.value,
+    segments: normalSegmentValues.value,
+    keyword: normalKeyword.value,
+  });
 });
 
 function escapeHtml(s: string): string {
@@ -251,7 +399,7 @@ function escapeHtml(s: string): string {
 }
 
 const highlightQuerySource = computed(() => {
-  if (searchMode.value === 'normal') return searchInput.value.trim();
+  if (searchMode.value === 'normal') return buildNormalQueryFingerprint();
   return (appliedAdvancedQueryRef.value ?? advancedExpressionText.value ?? '').trim();
 });
 
@@ -827,24 +975,40 @@ const searchParams = computed<SearchParams>(() => {
   }
   return {
     ...base,
-    normalQueryText: searchInput.value.trim() || undefined,
+    normalSearchTarget: normalSearchTarget.value,
+    normalSegmentValues: [...normalSegmentValues.value],
+    normalKeyword: normalKeyword.value.trim() || undefined,
+    normalCompareOp:
+      normalCompareOpEnabled.value && normalCompareOp.value ? normalCompareOp.value : undefined,
+    normalQueryText: buildNormalQueryFingerprint() || undefined,
   };
 });
 
 function getSearchInputFromParams(p: Partial<SearchParams>): string {
   if (p?.searchMode === 'advanced' && p?.queryText) return p.queryText;
+  const structured = [
+    ...(p.normalSegmentValues ?? []).map((x) => (x ?? '').trim()).filter(Boolean),
+    (p.normalKeyword ?? '').trim(),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+  if (structured) return structured;
   if (p?.normalQueryText) return p.normalQueryText;
   const arr = [p?.policyNameOrId, p?.action, p?.srcIp, p?.dstIp, p?.port].filter(Boolean);
   return arr.join(' ');
 }
 
-const doSearch = () => {
+const doSearch = (opts?: { skipEmptyCheck?: boolean }) => {
   if (searchMode.value === 'advanced') {
     const err = validateAdvancedInput();
     if (err) {
       ElMessage.warning(err);
       return;
     }
+  } else if (!opts?.skipEmptyCheck && !normalHasAnyInput.value) {
+    ElMessage.warning('请输入检索条件');
+    return;
   }
   fieldDistFilterLabel.value = null;
   loading.value = true;
@@ -864,6 +1028,10 @@ const suppressAutoSearch = ref(false);
 const resetSearch = () => {
   suppressAutoSearch.value = true;
   searchInput.value = '';
+  normalSearchTarget.value = 'ip_port';
+  normalSegmentValues.value = ['', ''];
+  normalKeyword.value = '';
+  normalCompareOp.value = '';
   anyMode.value = '';
   matchMode.value = 'partial';
   tagFilters.value = [];
@@ -872,7 +1040,7 @@ const resetSearch = () => {
   resetAdvancedBuilder();
   setTimeout(() => {
     suppressAutoSearch.value = false;
-    doSearch();
+    doSearch({ skipEmptyCheck: true });
   }, 0);
 };
 
@@ -918,7 +1086,7 @@ const saveAsCommon = () => {
       ElMessage.warning('请输入检索条件后再收藏');
       return;
     }
-  } else if (!searchInput.value.trim()) {
+  } else if (!normalHasAnyInput.value) {
     ElMessage.warning('请输入检索条件后再收藏');
     return;
   }
@@ -928,7 +1096,7 @@ const saveAsCommon = () => {
     label:
       searchMode.value === 'advanced'
         ? advancedExpressionText.value?.slice(0, 20) || '未命名条件'
-        : searchInput.value?.slice(0, 20) || '未命名条件',
+        : buildNormalQueryFingerprint().slice(0, 20) || '未命名条件',
     params: { ...searchParams.value },
     createdAt: Date.now(),
   };
@@ -956,14 +1124,30 @@ const applyCommon = (item: CommonSearchItem) => {
   } else {
     searchMode.value = 'normal';
   }
-  searchInput.value =
-    p && 'queryText' in p && p.queryText && searchMode.value === 'advanced'
-      ? (p.queryText as string)
-      : getSearchInputFromParams(p ?? {}) ?? '';
+  if (searchMode.value === 'normal') {
+    if (p.normalSearchTarget) {
+      normalSearchTarget.value = p.normalSearchTarget;
+      const n = segmentCountForTarget(p.normalSearchTarget);
+      const segs = p.normalSegmentValues ?? [];
+      normalSegmentValues.value = Array.from({ length: n }, (_, i) => segs[i] ?? '');
+      normalKeyword.value = p.normalKeyword ?? '';
+      normalCompareOp.value = (p.normalCompareOp as NormalCompareOp) ?? '';
+    } else {
+      const legacy = (p.normalQueryText ?? '').trim();
+      normalSearchTarget.value = 'ip_port';
+      normalSegmentValues.value = ['', ''];
+      normalKeyword.value = legacy;
+      normalCompareOp.value = '';
+    }
+    searchInput.value = buildNormalQueryFingerprint();
+  } else {
+    searchInput.value =
+      p && 'queryText' in p && p.queryText ? (p.queryText as string) : getSearchInputFromParams(p ?? {}) ?? '';
+  }
   if (p?.anyMode !== undefined) anyMode.value = p.anyMode;
   if (p?.matchMode) matchMode.value = normalizeMatchModeLocal(p.matchMode as string);
   if (p?.tagFilters) tagFilters.value = p.tagFilters ?? [];
-  doSearch();
+  doSearch({ skipEmptyCheck: true });
 };
 
 // ---------- 标签统计（可折叠） ----------
@@ -973,7 +1157,7 @@ const toggleTagStats = () => {
   tagStatsCollapsed.value = !tagStatsCollapsed.value;
 };
 function refreshTagStats() {
-  doSearch();
+  doSearch({ skipEmptyCheck: true });
 }
 
 // 标签过滤 - 大类开关（未勾选则整类不展示，子项勾选无效）；子项在勾选大类后生效
@@ -993,6 +1177,8 @@ const LIFECYCLE_LABELS: Record<string, string> = {
   expire5d: '5天内到期',
   expire30d: '30天内到期',
   archiveMissing: '档案缺失',
+  snatPolicy: 'SNAT策略',
+  dnatPolicy: 'DNAT策略',
 };
 const QUALITY_LABELS: Record<string, string> = {
   redundant: '冗余',
@@ -1001,6 +1187,10 @@ const QUALITY_LABELS: Record<string, string> = {
   duplicate: '重复',
   emptyZone: '空区域',
   emptyObject: '空对象',
+  mergeable: '可合并策略',
+  lowHit: '低命中',
+  noRoute: '无路由',
+  lowScore: '低评分',
 };
 const RISK_LABELS: Record<string, string> = {
   matrixViolation: '矩阵访问违规',
@@ -1018,12 +1208,18 @@ const OPTIMIZE_LABELS: Record<string, string> = {
   duplicate: '重复策略',
   emptyZone: '空区域',
   emptyObject: '空对象',
+  mergeable: '可合并策略',
+  lowHit: '低命中',
+  noRoute: '无路由',
+  lowScore: '低评分',
   invalid: '无效',
   zombie: '僵尸策略',
 };
 
-const LIFECYCLE_TOOLTIP = '已过期：引用时间对象已过有效期\n已停用：策略状态为已停用\n5天内到期：还有5天即将过期的策略\n30天内到期：还有30天即将过期的策略\n档案缺失：档案信息为空的策略';
-const QUALITY_TOOLTIP = '冗余：小范围允许策略（含源/目的域、源/目的IP、服务），被高优先级高的大范围允许策略完全包含，小范围允许策略冗余\n冲突：源IP、目的IP、服务、源和目的区域相同，动作不同的策略\n隐藏拒绝：小范围拒绝策略（含源/目的域、源/目的IP、服务），被高优先级高的大范围允许策略完全包含\n重复：源/目的域、源/目的IP、服务、动作都完全相同的策略\n空区域：源区域或目的区域为空的策略\n空对象：引用对象为空的策略';
+const LIFECYCLE_TOOLTIP =
+  '已过期：引用时间对象已过有效期\n已停用：策略状态为已停用\n5天内到期：还有5天即将过期的策略\n30天内到期：还有30天即将过期的策略\n档案缺失：档案信息为空的策略\nSNAT策略：做了源地址转换的策略\nDNAT策略：做了目的地址转换或目的端口转换的策略';
+const QUALITY_TOOLTIP =
+  '重复策略：源域、目的域、源IP、目的IP、服务、动作完全相同的策略\n冗余策略：区域和动作完全相同，且A的条件集合完全包含B，B冗余\n隐藏策略：区域相同、动作相反、且A的条件集合完全包含B，B隐藏\n冲突策略：区域相同、动作相反、条件有交集但不包含\n空对象策略：策略引用的地址/服务/时间组内容为空\n空区域：源区域或目的区域为空的策略\n可合并策略：源/目的区域相同且源IP、目的IP、服务中仅1项不同，其它2项完全相同\n低命中：命中统计周期内命中率低于低等级阈值\n无路由：策略目的IP不在设备接口路由表的目标网络范围内\n低评分：综合评分小于等于低评分阈值的策略';
 const RISK_TOOLTIP = '矩阵访问违规：不符合合规矩阵访问规则的策略\n高危端口违规：含高危端口的策略\n含any策略：策略源/目的/服务任意包含any\n宽泛策略：IP数量或端口数量>阈值数量的\n日志未启用：未启用日志的策略\n备注为空：无备注信息的策略';
 const BUSINESS_TOOLTIP = '用户自定义标签';
 
@@ -1110,7 +1306,7 @@ const toggleTagFilter = (category: 'lifecycle' | 'quality' | 'risk' | 'business'
   const idx = tagFilters.value.findIndex((f) => f.category === category && f.key === key);
   if (idx >= 0) tagFilters.value = tagFilters.value.filter((_, i) => i !== idx);
   else tagFilters.value = [...tagFilters.value, item];
-  doSearch();
+  doSearch({ skipEmptyCheck: true });
 };
 
 const isTagSelected = (category: string, key: string) =>
@@ -1122,10 +1318,34 @@ const tableData = ref<PolicyRow[]>([]);
 /** 条件分布：点击标签后仅保留该字段命中当前检索词的行 */
 const fieldDistFilterLabel = ref<string | null>(null);
 
+const normalFieldDistFilterQuery = computed(() => {
+  if (searchMode.value !== 'normal' || !normalHasAnyInput.value) return '';
+  const mode = resolveNormalFieldDistributionMode(
+    normalSearchTarget.value,
+    normalSegmentValues.value,
+    normalKeyword.value
+  );
+  const ipFrom = (s: string | undefined) => {
+    const t = (s ?? '').trim();
+    const m = t.match(/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/);
+    return (m?.[0] ?? t).trim();
+  };
+  if (mode === 'generic-ip') return ipFrom(normalSegmentValues.value[0]);
+  if (mode === 'src-only') return ipFrom(normalSegmentValues.value[0]);
+  if (mode === 'dst-only') {
+    const seg =
+      normalSearchTarget.value === 'dstip_dstport'
+        ? normalSegmentValues.value[0]
+        : normalSegmentValues.value[1];
+    return ipFrom(seg);
+  }
+  return buildNormalQueryFingerprint();
+});
+
 /** 有检索/条件可清空时显示重置按钮 */
 const showResetSearchIcon = computed(() => {
   if (searchMode.value === 'normal') {
-    if (searchInput.value.trim()) return true;
+    if (normalHasAnyInput.value) return true;
     if (anyMode.value === 'include' || anyMode.value === 'exclude') return true;
     if (matchMode.value !== 'partial') return true;
     if (fieldDistFilterLabel.value) return true;
@@ -1139,8 +1359,15 @@ const showResetSearchIcon = computed(() => {
   return false;
 });
 
+watch(
+  () => [normalKeyword.value, normalSegmentValues.value],
+  () => {
+    fieldDistFilterLabel.value = null;
+  },
+  { deep: true }
+);
 watch(searchInput, () => {
-  fieldDistFilterLabel.value = null;
+  if (searchMode.value === 'advanced') fieldDistFilterLabel.value = null;
 });
 const policyTableContainerRef = ref<HTMLElement | null>(null);
 const tableMaxHeight = ref<number | string>(400);
@@ -1200,15 +1427,19 @@ function createEmptyRow(): PolicyRow {
     lifecycleFlags: [],
     qualityFlags: [],
     containsAny: false,
+    score: 0,
+    lowScoreFlag: false,
+    scoreLevel: 'healthy',
+    scoreMatchedTypes: [],
   };
 }
 
 const tableDataForPagination = computed(() => {
   const base = tableData.value.filter((r) => r.id);
-  if (!fieldDistFilterLabel.value || searchMode.value !== 'normal' || !searchInput.value.trim()) {
+  if (!fieldDistFilterLabel.value || searchMode.value !== 'normal' || !normalHasAnyInput.value) {
     return base;
   }
-  const q = searchInput.value.trim();
+  const q = normalFieldDistFilterQuery.value.trim();
   return base.filter((r) => policyRowMatchesFieldLabel(r, fieldDistFilterLabel.value!, q));
 });
 
@@ -1368,18 +1599,29 @@ const COLUMN_STORAGE_KEY = 'securityPolicy.columnTemplates';
 /** 选中「默认列表」时点击「保存」写入，用于刷新后恢复用户对默认列表的修改 */
 const COLUMN_DEFAULT_OVERRIDE_KEY = 'securityPolicy.columnDefaultOverride';
 
+function normalizeLegacyColumnOrder(order: number | undefined) {
+  if (typeof order !== 'number') return order;
+  let nextOrder = order;
+  if (nextOrder > 8) nextOrder -= 1;
+  if (nextOrder > 8) nextOrder -= 1;
+  return nextOrder;
+}
+
 const DEFAULT_COLUMN_FIELDS: Record<string, ColumnFieldDef[]> = {
   policyInfo: [
     { key: 'name', label: '策略名称', visible: true },
     { key: 'id', label: '策略ID', visible: true },
+    { key: 'scoreInfo', label: '评分信息', visible: true },
   ],
   src: [
     { key: 'zone', label: '域', visible: true },
     { key: 'ip', label: 'IP', visible: true },
+    { key: 'snat', label: 'SNAT', visible: true },
   ],
   dst: [
     { key: 'zone', label: '域', visible: true },
     { key: 'ip', label: 'IP', visible: true },
+    { key: 'dnat', label: 'DNAT', visible: true },
   ],
   statusPriority: [
     { key: 'status', label: '状态', visible: true },
@@ -1388,10 +1630,6 @@ const DEFAULT_COLUMN_FIELDS: Record<string, ColumnFieldDef[]> = {
   deviceInfo: [
     { key: 'name', label: '设备名称', visible: true },
     { key: 'ip', label: '设备IP', visible: true },
-  ],
-  natInfo: [
-    { key: 'snat', label: 'SNAT', visible: true },
-    { key: 'dnat', label: 'DNAT', visible: true },
   ],
   archive: [
     { key: 'content', label: '档案内容', visible: true },
@@ -1404,6 +1642,12 @@ function cloneFieldsForKey(key: string): ColumnFieldDef[] | undefined {
   return defs ? defs.map((f) => ({ ...f })) : undefined;
 }
 
+function getPolicyScoreTagType(row: PolicyRow): 'danger' | 'warning' | 'success' {
+  if (row.scoreLevel === 'low') return 'danger';
+  if (row.scoreLevel === 'attention') return 'warning';
+  return 'success';
+}
+
 const defaultColumnDefs: ColumnDef[] = [
   { key: 'policyInfo', label: '策略信息', visible: true, fixed: false, order: 0, fields: cloneFieldsForKey('policyInfo') },
   { key: 'src', label: '源', visible: true, fixed: false, order: 1, fields: cloneFieldsForKey('src') },
@@ -1413,10 +1657,8 @@ const defaultColumnDefs: ColumnDef[] = [
   { key: 'optimizeType', label: '优化类型', visible: true, fixed: false, order: 5 },
   { key: 'statusPriority', label: '状态/优先级', visible: true, fixed: false, order: 6, fields: cloneFieldsForKey('statusPriority') },
   { key: 'deviceInfo', label: '设备信息', visible: true, fixed: false, order: 7, fields: cloneFieldsForKey('deviceInfo') },
-  { key: 'natInfo', label: 'NAT信息', visible: true, fixed: false, order: 8, fields: cloneFieldsForKey('natInfo') },
-  { key: 'archive', label: '档案', visible: true, fixed: false, order: 9, fields: cloneFieldsForKey('archive') },
-  { key: 'remark', label: '策略备注', visible: true, fixed: false, order: 10 },
-  { key: 'operation', label: '操作', visible: true, fixed: 'right', order: 11 },
+  { key: 'archive', label: '档案', visible: true, fixed: false, order: 8, fields: cloneFieldsForKey('archive') },
+  { key: 'operation', label: '操作', visible: true, fixed: 'right', order: 9 },
 ];
 
 function deepCloneCols(cols: ColumnDef[]): ColumnDef[] {
@@ -1429,15 +1671,37 @@ function deepCloneCols(cols: ColumnDef[]): ColumnDef[] {
 
 function mergeColumnDefsWithDefaults(incoming: ColumnDef[]): ColumnDef[] {
   const defaults = deepCloneCols(defaultColumnDefs);
-  const incomingMap = new Map(incoming.map((c) => [c.key, c]));
+  const sanitizedIncoming = incoming
+    .filter((c) => c.key !== 'natInfo' && c.key !== 'remark')
+    .map((c) => ({
+      ...c,
+      order: normalizeLegacyColumnOrder(c.order),
+      fields: c.fields ? c.fields.map((f) => ({ ...f })) : undefined,
+    }));
+  const legacyNatInfo = incoming.find((c) => c.key === 'natInfo');
+  const incomingMap = new Map(sanitizedIncoming.map((c) => [c.key, c]));
   return defaults.map((d) => {
     const inc = incomingMap.get(d.key);
-    if (!inc) return d;
+    if (!inc) {
+      if (d.key === 'src' && legacyNatInfo?.fields?.length) {
+        const legacySnat = legacyNatInfo.fields.find((f) => f.key === 'snat');
+        if (legacySnat) {
+          d.fields = d.fields?.map((f) => (f.key === 'snat' ? { ...f, visible: legacySnat.visible } : { ...f }));
+        }
+      }
+      if (d.key === 'dst' && legacyNatInfo?.fields?.length) {
+        const legacyDnat = legacyNatInfo.fields.find((f) => f.key === 'dnat');
+        if (legacyDnat) {
+          d.fields = d.fields?.map((f) => (f.key === 'dnat' ? { ...f, visible: legacyDnat.visible } : { ...f }));
+        }
+      }
+      return d;
+    }
     const merged: ColumnDef = {
       ...d,
       visible: inc.visible,
       fixed: inc.fixed,
-      order: inc.order,
+      order: typeof inc.order === 'number' ? inc.order : d.order,
       checked: false,
     };
     if (d.fields?.length && inc.fields?.length) {
@@ -1446,6 +1710,18 @@ function mergeColumnDefsWithDefaults(incoming: ColumnDef[]): ColumnDef[] {
         const mf = fMap.get(bf.key);
         return mf ? { ...bf, visible: mf.visible } : { ...bf };
       });
+      if (d.key === 'src' && legacyNatInfo?.fields?.length) {
+        const legacySnat = legacyNatInfo.fields.find((f) => f.key === 'snat');
+        if (legacySnat) {
+          merged.fields = merged.fields.map((f) => (f.key === 'snat' ? { ...f, visible: legacySnat.visible } : f));
+        }
+      }
+      if (d.key === 'dst' && legacyNatInfo?.fields?.length) {
+        const legacyDnat = legacyNatInfo.fields.find((f) => f.key === 'dnat');
+        if (legacyDnat) {
+          merged.fields = merged.fields.map((f) => (f.key === 'dnat' ? { ...f, visible: legacyDnat.visible } : f));
+        }
+      }
     } else if (d.fields) {
       merged.fields = d.fields.map((f) => ({ ...f }));
     }
@@ -1466,7 +1742,15 @@ try {
   if (stored) {
     const parsed = JSON.parse(stored) as ColumnTemplate[];
     if (Array.isArray(parsed) && parsed.length) {
-      columnTemplates.value = [defaultTemplate, ...parsed.filter((t) => t.id !== 'default')];
+      columnTemplates.value = [
+        defaultTemplate,
+        ...parsed
+          .filter((t) => t.id !== 'default')
+          .map((t) => ({
+            ...t,
+            columns: mergeColumnDefsWithDefaults(t.columns || []),
+          })),
+      ];
     }
   }
 } catch {
@@ -1680,10 +1964,14 @@ watch(
   [selectedDeviceIds, tagFilters],
   () => {
     if (suppressAutoSearch.value) return;
-    doSearch();
+    doSearch({ skipEmptyCheck: true });
   },
   { deep: true }
 );
+
+watch(scoreSettingsVersion, () => {
+  doSearch({ skipEmptyCheck: true });
+});
 
 function natRulesTooltip(rules: NatRule[] | undefined): string {
   return rules?.map((r) => `${r.fromIp}转${r.toIp}:${r.ruleName}${r.valid ? '有效' : '无效'}`).join('\n') || '';
@@ -1693,12 +1981,339 @@ function optimizeTagsDisplay(row: PolicyRow): string[] {
   const quality = (row.qualityFlags || []).map((k) => OPTIMIZE_LABELS[k] ?? QUALITY_LABELS[k] ?? k);
   return [...risk, ...quality];
 }
-function optimizeTagsTip(row: PolicyRow): string {
-  return optimizeTagsDisplay(row).join('，') || '-';
-}
 const optimizeDialogRow = ref<PolicyRow | null>(null);
+const optimizeMaximized = ref(true);
+const optimizeSelectedType = ref('');
+const optimizeSelectedAction = ref('');
+const optimizeDeleteRefs = ref(false);
+const optimizeDeleteRefsLocked = ref(false);
+const optimizeDeleteRefsMsg = ref('');
+const optimizeRemarkInput = ref('');
+const optimizeWhitelistInput = ref('');
+const optimizeWhitelistSaved = ref(false);
+const optimizeGeneratedCommand = ref('');
+const optimizeConfigSummary = ref('');
+const optimizeOriginalConfigVisible = ref(false);
+const optimizeOriginalConfigTitle = ref('');
+const optimizeOriginalConfigContent = ref('');
+const optimizeConvergeForm = ref({
+  range: '最近30天',
+  serviceTop: 20,
+  strategy: '按命中优先保留',
+  mergeMode: '同区域同动作合并',
+  mask: '/32',
+});
+
+const OPTIMIZE_ACTION_MATRIX: Record<string, { actions: string[]; suggestion: string }> = {
+  已停用: { actions: ['启用', '删除'], suggestion: '恢复业务可启用；无业务可删除。' },
+  已过期: { actions: ['删除'], suggestion: '无持续需求建议删除。' },
+  冗余策略: { actions: ['加白', '删除'], suggestion: '由上位策略覆盖，建议清理。' },
+  冲突策略: {
+    actions: ['加白', '删除'],
+    suggestion: '明确业务意图后拆解为无重叠条件集合，或调整顺序并固化。',
+  },
+  隐藏拒绝: {
+    actions: ['移动', '加白', '删除'],
+    suggestion: '被上位策略隐藏，建议移动顺序或拆分上位策略。',
+  },
+  重复策略: { actions: ['加白', '删除'], suggestion: '保留一条主策略，其余清理。' },
+  空区域: { actions: ['加白', '删除'], suggestion: '补齐区域或清理无效策略。' },
+  空对象: { actions: ['加白', '删除'], suggestion: '补齐对象成员或清理无效策略。' },
+  可合并策略: { actions: ['合并', '加白', '删除'], suggestion: '合并同类规则减少维护成本。' },
+  低命中: { actions: ['收敛', '加白', '删除'], suggestion: '收敛条件或下线低价值策略。' },
+  含any策略: { actions: ['收敛', '加白', '删除'], suggestion: '收敛为最小必要范围。' },
+  备注为空: { actions: ['备注', '加白', '删除'], suggestion: '补充备注满足审计追溯。' },
+  日志未启用: { actions: ['启用日志', '加白', '删除'], suggestion: '建议启用日志便于审计。' },
+  矩阵访问违规: { actions: ['加白', '删除'], suggestion: '按访问矩阵整改或下线。' },
+  高危端口违规: { actions: ['加白', '删除'], suggestion: '评估后替代或加固后保留。' },
+  宽泛策略: { actions: ['收敛', '加白', '删除'], suggestion: '缩小源/目的/服务范围。' },
+  低评分: { actions: ['加白', '删除'], suggestion: '综合评分较低，建议结合命中问题优先治理或清理。' },
+};
+
+const optimizeCurrentTypes = computed(() => {
+  const row = optimizeDialogRow.value;
+  if (!row) return [] as string[];
+  return optimizeTagsDisplay(row);
+});
+
+const optimizeActionOptions = computed(() => {
+  const typ = optimizeSelectedType.value;
+  return OPTIMIZE_ACTION_MATRIX[typ]?.actions ?? [];
+});
+
+const optimizeSuggestion = computed(() => {
+  const typ = optimizeSelectedType.value;
+  if (!typ) return '请选择命中优化类型。';
+  if (typ === '隐藏拒绝') {
+    return '隐藏策略 B 建议：B 被 A 完全隐藏，无法命中，建议调整顺序将 B 移到 A 之前，或拆分 A。';
+  }
+  if (typ === '低评分') {
+    const row = optimizeDialogRow.value;
+    const score = row?.score ?? '-';
+    const matchedLabels = (row?.scoreMatchedTypes ?? []).map(
+      (key) => QUALITY_LABELS[key] ?? RISK_LABELS[key] ?? LIFECYCLE_LABELS[key] ?? key
+    );
+    const matchedText = matchedLabels.length ? `命中项：${matchedLabels.join('、')}。` : '';
+      return `当前策略综合评分 ${score} 分，已触发低分点。${matchedText}建议优先加白观察或直接删除。`;
+  }
+  return OPTIMIZE_ACTION_MATRIX[typ]?.suggestion ?? '建议后续结合业务上下文补充。';
+});
+
+function rowOptimizeLabels(row: PolicyRow): string[] {
+  return optimizeTagsDisplay(row);
+}
+
+const optimizeRelatedRows = computed(() => {
+  const base = optimizeDialogRow.value;
+  const typ = optimizeSelectedType.value;
+  if (!base || !typ) return [] as PolicyRow[];
+  if (typ === '低评分') return [] as PolicyRow[];
+  const source = tableData.value.filter((x) => x.id && x.id !== base.id);
+  return source
+    .filter((x) => rowOptimizeLabels(x).includes(typ))
+    .sort((a, b) => a.priority - b.priority)
+    .slice(0, 3);
+});
+
+type OptimizeFieldKey =
+  | 'nameId'
+  | 'srcZone'
+  | 'dstZone'
+  | 'srcIp'
+  | 'dstIp'
+  | 'service'
+  | 'action'
+  | 'status'
+  | 'priority';
+
+const optimizeCompareFields: Array<{ key: OptimizeFieldKey; label: string }> = [
+  { key: 'nameId', label: '名称/ID' },
+  { key: 'srcZone', label: '源区域' },
+  { key: 'dstZone', label: '目的区域' },
+  { key: 'srcIp', label: '源对象' },
+  { key: 'dstIp', label: '目的对象' },
+  { key: 'service', label: '服务对象' },
+  { key: 'action', label: '动作' },
+  { key: 'status', label: '状态' },
+  { key: 'priority', label: '优先级' },
+];
+
+function optimizeFieldValue(row: PolicyRow | null, key: OptimizeFieldKey): string {
+  if (!row) return '-';
+  if (key === 'nameId') return `${row.name} / ${row.id}`;
+  if (key === 'srcZone') return row.srcZone || '-';
+  if (key === 'dstZone') return row.dstZone || '-';
+  if (key === 'srcIp') return row.srcIp?.join('，') || '-';
+  if (key === 'dstIp') return row.dstIp?.join('，') || '-';
+  if (key === 'service') return row.service?.join('，') || '-';
+  if (key === 'action') return row.action === 'allow' ? '允许' : '拒绝';
+  if (key === 'status') return row.enabled ? '启用' : '停用';
+  if (key === 'priority') return String(row.priority ?? '-');
+  return '-';
+}
+
+function optimizeDifferent(base: PolicyRow | null, peer: PolicyRow | null, key: OptimizeFieldKey): boolean {
+  return optimizeFieldValue(base, key) !== optimizeFieldValue(peer, key);
+}
+
+function resetOptimizeLowerPanel() {
+  optimizeDeleteRefs.value = false;
+  optimizeDeleteRefsLocked.value = false;
+  optimizeDeleteRefsMsg.value = '';
+  optimizeRemarkInput.value = '';
+  optimizeWhitelistInput.value = '';
+  optimizeWhitelistSaved.value = false;
+  optimizeGeneratedCommand.value = '';
+  optimizeConfigSummary.value = '';
+}
+
+function chooseDefaultAction() {
+  const arr = optimizeActionOptions.value;
+  optimizeSelectedAction.value = arr[0] ?? '';
+}
+
+function getObjectNameCandidates(row: PolicyRow | null): string[] {
+  if (!row) return [];
+  const all = [...(row.srcIp || []), ...(row.dstIp || []), ...(row.service || [])];
+  return all.filter((x) => /[A-Za-z\u4e00-\u9fa5_\-]/.test(x));
+}
+
+function validateDeleteReferences() {
+  const row = optimizeDialogRow.value;
+  if (!row) return { ok: true, objectName: '' };
+  const cands = getObjectNameCandidates(row);
+  const others = tableData.value.filter((x) => x.id !== row.id);
+  for (const obj of cands) {
+    const refd = others.some((r) =>
+      [...(r.srcIp || []), ...(r.dstIp || []), ...(r.service || [])].includes(obj)
+    );
+    if (refd) return { ok: false, objectName: obj };
+  }
+  return { ok: true, objectName: '' };
+}
+
+watch(optimizeSelectedType, () => {
+  chooseDefaultAction();
+  resetOptimizeLowerPanel();
+});
+
+watch(optimizeSelectedAction, () => {
+  resetOptimizeLowerPanel();
+});
+
+function buildOptimizeCommand(action: string): string {
+  const row = optimizeDialogRow.value;
+  if (!row) return '';
+  const head = `# 策略 ${row.name} (${row.id})`; 
+  if (action === '删除') {
+    const baseCmd = [`${head}`, `undo security-policy ${row.id}`];
+    if (optimizeDeleteRefs.value) {
+      baseCmd.push(`# 已勾选删除引用对象`);
+      baseCmd.push(`# 删除引用地址/服务/时间对象命令将自动拼接`);
+    }
+    return baseCmd.join('\n');
+  }
+  if (action === '移动') return `${head}\n# 调整策略顺序\nmove security-policy ${row.id} before <target-policy-id>`;
+  if (action === '启用') return `${head}\nenable security-policy ${row.id}`;
+  if (action === '启用日志') return `${head}\nset security-policy ${row.id} log enable`;
+  if (action === '合并') return `${head}\n# 合并策略\nmerge security-policy ${row.id} with <peer-policy-id>`;
+  if (action === '收敛') {
+    const f = optimizeConvergeForm.value;
+    return `${head}\n# 收敛策略\nconverge security-policy ${row.id} --range "${f.range}" --service-top ${f.serviceTop} --strategy "${f.strategy}" --merge "${f.mergeMode}" --mask ${f.mask}`;
+  }
+  if (action === '备注') return `${head}\nset security-policy ${row.id} remark "${optimizeRemarkInput.value.trim()}"`;
+  if (action === '加白') return `${head}\nset security-policy ${row.id} whitelist-comment "${optimizeWhitelistInput.value.trim()}"`;
+  return `${head}\n# 暂无命令模板`;
+}
+
+const optimizeShowCommandArea = computed(() => {
+  const a = optimizeSelectedAction.value;
+  return ['删除', '移动', '启用', '启用日志', '合并'].includes(a);
+});
+
+function onToggleDeleteRefs() {
+  optimizeDeleteRefsLocked.value = false;
+  optimizeDeleteRefsMsg.value = '';
+  if (!optimizeDeleteRefs.value) return;
+  const rst = validateDeleteReferences();
+  if (!rst.ok) {
+    optimizeDeleteRefs.value = false;
+    optimizeDeleteRefsLocked.value = true;
+    optimizeDeleteRefsMsg.value = `对象${rst.objectName}已被引用不支持删除！`;
+    ElMessage.warning(optimizeDeleteRefsMsg.value);
+  }
+}
+
+function confirmConverge() {
+  optimizeGeneratedCommand.value = buildOptimizeCommand('收敛');
+  optimizeConfigSummary.value = `采集时间范围：${optimizeConvergeForm.value.range}；服务访问top：${optimizeConvergeForm.value.serviceTop}；收敛方式：${optimizeConvergeForm.value.strategy}；合并方式：${optimizeConvergeForm.value.mergeMode}；子网掩码：${optimizeConvergeForm.value.mask}`;
+}
+
+function confirmRemark() {
+  const val = optimizeRemarkInput.value.trim();
+  if (!val) {
+    ElMessage.warning('请输入备注内容');
+    return;
+  }
+  optimizeGeneratedCommand.value = buildOptimizeCommand('备注');
+  optimizeConfigSummary.value = `备注已更新：${val}`;
+}
+
+function saveWhitelist() {
+  const val = optimizeWhitelistInput.value.trim();
+  if (!val) {
+    ElMessage.warning('请输入加白备注');
+    return;
+  }
+  optimizeWhitelistSaved.value = true;
+  optimizeGeneratedCommand.value = buildOptimizeCommand('加白');
+  optimizeConfigSummary.value = `加白备注已保存：${val}（已锁定不可编辑）`;
+}
+
+function ensureCommandReady() {
+  if (optimizeShowCommandArea.value) {
+    optimizeGeneratedCommand.value = buildOptimizeCommand(optimizeSelectedAction.value);
+    return true;
+  }
+  if (optimizeSelectedAction.value === '收敛') {
+    if (!optimizeGeneratedCommand.value) {
+      ElMessage.warning('请先确认收敛配置');
+      return false;
+    }
+    return true;
+  }
+  if (optimizeSelectedAction.value === '备注') {
+    if (!optimizeGeneratedCommand.value) {
+      ElMessage.warning('请先确认备注内容');
+      return false;
+    }
+    return true;
+  }
+  if (optimizeSelectedAction.value === '加白') {
+    if (!optimizeGeneratedCommand.value) {
+      ElMessage.warning('请先保存加白备注');
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function directDispatchOptimize() {
+  if (!ensureCommandReady()) return;
+  optimizeVisible.value = false;
+  ElMessage.info('下发执行中请稍后...');
+  setTimeout(() => {
+    ElMessage.info('下发结果校验中请稍后...');
+    setTimeout(() => {
+      const ok = Math.random() > 0.2;
+      if (ok) {
+        ElMessage.success('下发成功！');
+      } else {
+        ElMessage.error('下发失败！');
+      }
+      ElMessage.info('已记录到开通明细（占位）');
+    }, 900);
+  }, 800);
+}
+
+function ticketDispatchOptimize() {
+  if (!ensureCommandReady()) return;
+  optimizeVisible.value = false;
+  ElMessage.info('已进入工单下发流程（占位）');
+}
+
+function showOriginalConfig(row: PolicyRow | null, titlePrefix: string) {
+  if (!row) return;
+  optimizeOriginalConfigTitle.value = `${titlePrefix}原始配置`;
+  optimizeOriginalConfigContent.value = [
+    `policy id ${row.id}`,
+    `name ${row.name}`,
+    `source-zone ${row.srcZone}`,
+    `destination-zone ${row.dstZone}`,
+    `source ${row.srcIp.join(',') || 'any'}`,
+    `destination ${row.dstIp.join(',') || 'any'}`,
+    `service ${row.service.join(',') || 'any'}`,
+    `action ${row.action}`,
+    `status ${row.enabled ? 'enable' : 'disable'}`,
+    `priority ${row.priority}`,
+  ].join('\n');
+  optimizeOriginalConfigVisible.value = true;
+}
+
+function openConfigCompare() {
+  ElMessage.info('配置对比插件打开（占位）');
+}
+
 function openOptimizeDialog(row: PolicyRow) {
   optimizeDialogRow.value = row;
+  optimizeMaximized.value = true;
+  optimizeSelectedType.value = optimizeTagsDisplay(row)[0] ?? '';
+  chooseDefaultAction();
+  resetOptimizeLowerPanel();
+  optimizeGeneratedCommand.value = optimizeShowCommandArea.value
+    ? buildOptimizeCommand(optimizeSelectedAction.value)
+    : '';
   optimizeVisible.value = true;
 }
 // 档案格式：业务标签(逗号)｜业务员系统｜用途｜申请人｜负责人｜工单号｜执行人/日期。专线来自 row.lines 不存档案。
@@ -1736,10 +2351,12 @@ function formatArchiveDisplay(row: PolicyRow) {
   const tagsStr = parsed.businessTags.join('，');
   const core = [parsed.business, parsed.purpose, parsed.applicant, parsed.owner, parsed.ticket, parsed.executorDate].filter(Boolean).join('｜');
   const linesStr = (row.lines || []).join('，');
+  const remarkStr = (row.remark || '').trim();
   const parts: string[] = [];
   if (tagsStr) parts.push(tagsStr);
   if (core) parts.push(core);
   if (linesStr) parts.push(linesStr);
+  if (remarkStr) parts.push(`备注：${remarkStr}`);
   return parts.join(' | ') || '';
 }
 
@@ -1978,13 +2595,19 @@ function onNatSelectionChange(rows: NatRule[]) {
 
 // 初始加载
 loadCommonSearches();
-doSearch();
+doSearch({ skipEmptyCheck: true });
 </script>
 
 <template>
   <PageContent class="security-policy-page">
-    <div class="security-policy-layout">
-      <SecurityPolicyDeviceTree v-model:selected-ids="selectedDeviceIds" />
+    <DeviceTreeLayoutShell
+      class="security-policy-layout"
+      storage-key="security-policy.device-tree-shell"
+      :tree-width="260"
+    >
+      <template #tree>
+        <SecurityPolicyDeviceTree v-model:selected-ids="selectedDeviceIds" />
+      </template>
 
       <!-- 右侧 -->
       <div class="right-panel">
@@ -1992,65 +2615,78 @@ doSearch();
         <div class="search-bar search-bar--engine">
           <div v-if="searchMode === 'normal'" class="search-normal-wrap">
             <div class="search-row search-row--engine">
-              <ElInput
-                v-model="searchInput"
-                placeholder="请输入检索的条件"
-                size="large"
-                class="search-input search-input--engine"
-                @keydown="onSearchKeydown"
-              >
-                <template #prefix>
-                  <div class="search-mode-tabs-wrap search-mode-tabs-wrap--in-input">
-                    <div class="search-mode-tabs" role="tablist">
-                      <button
-                        type="button"
-                        class="search-mode-tab"
-                        :class="{ 'is-active': isSearchMode('normal') }"
-                        role="tab"
-                        :aria-selected="isSearchMode('normal')"
-                        @click="switchSearchMode('normal')"
-                      >
-                        普通检索
-                      </button>
-                      <button
-                        type="button"
-                        class="search-mode-tab"
-                        :class="{ 'is-active': isSearchMode('advanced') }"
-                        role="tab"
-                        :aria-selected="isSearchMode('advanced')"
-                        @click="switchSearchMode('advanced')"
-                      >
-                        高级检索
-                      </button>
-                    </div>
+              <div class="search-input search-input--engine search-input--segmented">
+                <div class="search-mode-tabs-wrap search-mode-tabs-wrap--in-input">
+                  <div class="search-mode-tabs" role="tablist">
+                    <button
+                      type="button"
+                      class="search-mode-tab"
+                      :class="{ 'is-active': isSearchMode('normal') }"
+                      role="tab"
+                      :aria-selected="isSearchMode('normal')"
+                      @click="switchSearchMode('normal')"
+                    >
+                      普通检索
+                    </button>
+                    <button
+                      type="button"
+                      class="search-mode-tab"
+                      :class="{ 'is-active': isSearchMode('advanced') }"
+                      role="tab"
+                      :aria-selected="isSearchMode('advanced')"
+                      @click="switchSearchMode('advanced')"
+                    >
+                      高级检索
+                    </button>
                   </div>
-                </template>
-                <template #suffix>
-                  <span class="search-suffix search-suffix--compact">
-                    <ElTooltip v-if="showResetSearchIcon" content="清空条件">
-                      <span class="search-reset-btn" role="button" tabindex="0" @click="resetSearch">
-                        <ElIcon class="search-reset-btn__icon"><Close /></ElIcon>
-                      </span>
-                    </ElTooltip>
-                    <span class="search-suffix-end">
-                      <ElTooltip content="收藏当前条件">
-                        <ElIcon class="search-icon" @click="saveAsCommon"><Star /></ElIcon>
-                      </ElTooltip>
-                      <ElButton
-                        type="primary"
-                        size="small"
-                        class="search-submit-btn"
-                        :icon="Search"
-                        aria-label="搜索"
-                        @click="doSearch"
-                      />
+                </div>
+                <div class="segmented-search-body">
+                  <template v-for="(def, idx) in normalSegmentFieldDefs" :key="def.key + '-' + idx">
+                    <span class="segmented-search__label">{{ def.label }}</span>
+                    <input
+                      v-model="normalSegmentValues[idx]"
+                      type="text"
+                      class="segmented-search__input"
+                      :placeholder="def.placeholder"
+                      :aria-label="def.label"
+                      @keydown="onSearchKeydown"
+                    />
+                  </template>
+                  <span class="segmented-search__label">关键字</span>
+                  <input
+                    v-model="normalKeyword"
+                    type="text"
+                    class="segmented-search__input segmented-search__input--keyword"
+                    placeholder="全局补充，多词可用逗号或空格分隔"
+                    aria-label="关键字"
+                    @keydown="onSearchKeydown"
+                  />
+                </div>
+                <div class="segmented-search__suffix search-suffix search-suffix--compact">
+                  <ElTooltip v-if="showResetSearchIcon" content="清空条件">
+                    <span class="search-reset-btn" role="button" tabindex="0" @click="resetSearch">
+                      <ElIcon class="search-reset-btn__icon"><Close /></ElIcon>
                     </span>
+                  </ElTooltip>
+                  <span class="search-suffix-end">
+                    <ElTooltip content="收藏当前条件">
+                      <ElIcon class="search-icon" @click="saveAsCommon"><Star /></ElIcon>
+                    </ElTooltip>
+                    <ElButton
+                      type="primary"
+                      size="small"
+                      class="search-submit-btn"
+                      :icon="Search"
+                      aria-label="搜索"
+                      @click="() => doSearch()"
+                    />
                   </span>
-                </template>
-              </ElInput>
+                </div>
+              </div>
               <ElPopover
+                v-model:visible="moreSearchPopoverVisible"
                 placement="bottom-end"
-                :width="360"
+                :width="420"
                 trigger="click"
                 popper-class="more-search-popover-wrap"
               >
@@ -2066,11 +2702,34 @@ doSearch();
                 </template>
                 <div class="more-search-popover">
                   <div class="more-search-popover__row">
-                    <span class="more-search-popover__label">匹配方式</span>
+                    <span class="more-search-popover__label more-search-popover__label--with-tip">
+                      匹配方式
+                      <ElTooltip
+                        effect="light"
+                        placement="top"
+                        popper-class="match-mode-tooltip-popper"
+                      >
+                        <template #content>
+                          <div class="match-mode-tip match-mode-tip--summary">
+                            <p v-for="m in matchModeOptions" :key="m.value" class="match-mode-tip--summary-line">
+                              <span class="match-mode-tip__category">{{ m.label }}</span>：{{ m.desc }}
+                            </p>
+                          </div>
+                        </template>
+                        <ElIcon
+                          class="more-search-popover__tip-icon"
+                          tabindex="0"
+                          aria-label="匹配方式说明"
+                        >
+                          <InfoFilled />
+                        </ElIcon>
+                      </ElTooltip>
+                    </span>
                     <div class="more-search-popover__buttons">
                       <ElTooltip
                         v-for="m in matchModeOptions"
                         :key="m.value"
+                        effect="light"
                         placement="top"
                         popper-class="match-mode-tooltip-popper"
                       >
@@ -2083,18 +2742,81 @@ doSearch();
                         <button
                           type="button"
                           class="more-search-pill"
-                          :class="{ 'is-active': matchMode === m.value }"
-                          @click="matchMode = m.value"
+                          :class="{ 'is-active': draftMatchMode === m.value }"
+                          @click="draftMatchMode = m.value"
                         >
                           {{ m.label }}
                         </button>
                       </ElTooltip>
                     </div>
                   </div>
+                  <div
+                    v-if="searchMode === 'normal'"
+                    class="more-search-popover__row more-search-popover__row--wrap"
+                  >
+                    <span class="more-search-popover__label">检索对象</span>
+                    <div class="more-search-popover__buttons more-search-popover__buttons--wrap">
+                      <button
+                        v-for="opt in NORMAL_SEARCH_TARGET_OPTIONS"
+                        :key="opt.value"
+                        type="button"
+                        class="more-search-pill"
+                        :class="{ 'is-active': draftNormalSearchTarget === opt.value }"
+                        @click="draftNormalSearchTarget = opt.value"
+                      >
+                        {{ opt.label }}
+                      </button>
+                    </div>
+                  </div>
+                  <div v-if="searchMode === 'normal'" class="more-search-popover__row more-search-popover__row--wrap">
+                    <span class="more-search-popover__label more-search-popover__label--with-tip">
+                      条件
+                      <ElTooltip
+                        effect="light"
+                        placement="top"
+                        popper-class="match-mode-tooltip-popper"
+                      >
+                        <template #content>
+                          <div class="match-mode-tip">
+                            <p class="match-mode-tip__desc match-mode-tip__desc--wide">
+                              比较符仅在检索对象为 IP、端口、优先级、ID 或含 IP/端口的组合时生效；其它检索对象下该项禁用，不参与比较。
+                            </p>
+                          </div>
+                        </template>
+                        <ElIcon
+                          class="more-search-popover__tip-icon"
+                          tabindex="0"
+                          aria-label="条件说明"
+                        >
+                          <InfoFilled />
+                        </ElIcon>
+                      </ElTooltip>
+                    </span>
+                    <div class="more-search-popover__buttons more-search-popover__buttons--wrap">
+                      <button
+                        v-for="op in NORMAL_COMPARE_OP_OPTIONS"
+                        :key="op.value"
+                        type="button"
+                        class="more-search-pill"
+                        :disabled="!draftNormalCompareOpEnabled"
+                        :class="{ 'is-active': draftNormalCompareOp === op.value }"
+                        @click="
+                          draftNormalCompareOp =
+                            draftNormalCompareOp === op.value ? '' : op.value
+                        "
+                      >
+                        {{ op.label }}
+                      </button>
+                    </div>
+                  </div>
                   <div v-if="searchMode === 'normal'" class="more-search-popover__row">
                     <span class="more-search-popover__label">是否含 any</span>
                     <div class="more-search-popover__buttons">
-                      <ElTooltip placement="top" popper-class="match-mode-tooltip-popper">
+                      <ElTooltip
+                        effect="light"
+                        placement="top"
+                        popper-class="match-mode-tooltip-popper"
+                      >
                         <template #content>
                           <div class="match-mode-tip">
                             <div class="match-mode-tip__title">是</div>
@@ -2104,13 +2826,17 @@ doSearch();
                         <button
                           type="button"
                           class="more-search-pill"
-                          :class="{ 'is-active': anyMode === 'include' }"
-                          @click="anyMode = anyMode === 'include' ? '' : 'include'"
+                          :class="{ 'is-active': draftAnyMode === 'include' }"
+                          @click="draftAnyMode = draftAnyMode === 'include' ? '' : 'include'"
                         >
                           是
                         </button>
                       </ElTooltip>
-                      <ElTooltip placement="top" popper-class="match-mode-tooltip-popper">
+                      <ElTooltip
+                        effect="light"
+                        placement="top"
+                        popper-class="match-mode-tooltip-popper"
+                      >
                         <template #content>
                           <div class="match-mode-tip">
                             <div class="match-mode-tip__title">否</div>
@@ -2120,13 +2846,17 @@ doSearch();
                         <button
                           type="button"
                           class="more-search-pill"
-                          :class="{ 'is-active': anyMode === 'exclude' }"
-                          @click="anyMode = anyMode === 'exclude' ? '' : 'exclude'"
+                          :class="{ 'is-active': draftAnyMode === 'exclude' }"
+                          @click="draftAnyMode = draftAnyMode === 'exclude' ? '' : 'exclude'"
                         >
                           否
                         </button>
                       </ElTooltip>
                     </div>
+                  </div>
+                  <div class="more-search-popover__footer">
+                    <ElButton size="small" @click="onMoreSearchClose">关闭</ElButton>
+                    <ElButton type="primary" size="small" @click="onMoreSearchConfirm">确定</ElButton>
                   </div>
                 </div>
               </ElPopover>
@@ -2315,7 +3045,7 @@ doSearch();
                     class="search-submit-btn"
                     :icon="Search"
                     aria-label="搜索"
-                    @click="doSearch"
+                    @click="() => doSearch()"
                   />
                 </span>
               </span>
@@ -2351,7 +3081,8 @@ doSearch();
                 :class="{ 'is-active': fieldDistFilterLabel === s.label }"
                 @click="toggleFieldDistFilter(s.label)"
               >
-                {{ s.label }} <em class="field-stat-num">{{ s.count }}</em>
+                {{ s.label }}
+                <em v-if="s.showCount !== false" class="field-stat-num">{{ s.count }}</em>
               </button>
             </div>
           </div>
@@ -2374,7 +3105,7 @@ doSearch();
           <div v-show="!tagStatsCollapsed" class="tag-stats-body">
             <div v-if="lifecycleCategoryEnabled" class="tag-group">
               <span class="tag-group-title">
-                生命状态
+                状态/属性
                 <ElTooltip :content="LIFECYCLE_TOOLTIP" popper-class="tag-stats-tooltip-popper"><ElIcon class="tag-tip"><InfoFilled /></ElIcon></ElTooltip>
               </span>
               <ElTag
@@ -2477,7 +3208,7 @@ doSearch();
           <div class="tag-setting-body">
             <div class="tag-setting-group">
               <ElCheckbox v-model="lifecycleCategoryEnabled" class="tag-setting-category-master">
-                显示「生命状态」大类
+                显示「状态/属性」大类
               </ElCheckbox>
               <ElCheckboxGroup v-model="lifecycleVisibleKeys" :disabled="!lifecycleCategoryEnabled">
                 <ElCheckbox v-for="k in Object.keys(tagStats.lifecycle)" :key="'sl-' + k" :label="k">
@@ -2741,17 +3472,20 @@ doSearch();
                 :fixed="columnFixedProp(col)"
               >
                 <template #default="{ row }">
-                  <div v-if="row.id" class="cell-two-line">
+                  <div v-if="row.id" class="cell-two-line policy-info-cell">
                     <div v-if="isFieldVisible('policyInfo', 'name')" class="cell-line cell-ellipsis" v-html="highlightSearchHtml(row.name)" />
                     <div v-if="isFieldVisible('policyInfo', 'id')" class="cell-line cell-ellipsis">
                       <span>ID：</span><span v-html="highlightSearchHtml(row.id)" />
+                    </div>
+                    <div v-if="isFieldVisible('policyInfo', 'scoreInfo') && row.score !== undefined" class="cell-line policy-score-line">
+                      <ElTag :type="getPolicyScoreTagType(row)" size="small" effect="light">评分 {{ row.score }}</ElTag>
                     </div>
                   </div>
                 </template>
               </ElTableColumn>
               <ElTableColumn v-if="col.key === 'src'" :label="col.label" min-width="160" :fixed="columnFixedProp(col)">
                 <template #default="{ row }">
-                  <div v-if="row.id" class="cell-two-line">
+                  <div v-if="row.id" class="cell-two-line policy-address-cell">
                     <div v-if="isFieldVisible('src', 'zone')" class="cell-line cell-ellipsis" v-html="highlightSearchHtml('域：' + row.srcZone)" />
                     <ElTooltip
                       v-if="isFieldVisible('src', 'ip')"
@@ -2769,12 +3503,26 @@ doSearch();
                         v-html="highlightSearchHtml(row.srcIp?.length ? 'IP：' + row.srcIp.join('，') : 'IP：-')"
                       />
                     </ElTooltip>
+                    <div
+                      v-if="isFieldVisible('src', 'snat') && row.snatSourceIps && row.snatSourceIps.length"
+                      class="nat-cell-line"
+                    >
+                      <ElTooltip
+                        v-if="row.snatRules && row.snatRules.length"
+                        :content="natRulesTooltip(row.snatRules)"
+                      >
+                        <ElIcon class="nat-icon" @click.stop="openNatDialog(row, 'snat')"><WarningFilled /></ElIcon>
+                      </ElTooltip>
+                      <ElTooltip :content="row.snatSourceIps.join('，')">
+                        <span class="nat-cell-text" v-html="highlightSearchHtml('snat：' + row.snatSourceIps.join('，'))" />
+                      </ElTooltip>
+                    </div>
                   </div>
                 </template>
               </ElTableColumn>
               <ElTableColumn v-if="col.key === 'dst'" :label="col.label" min-width="160" :fixed="columnFixedProp(col)">
                 <template #default="{ row }">
-                  <div v-if="row.id" class="cell-two-line">
+                  <div v-if="row.id" class="cell-two-line policy-address-cell">
                     <div v-if="isFieldVisible('dst', 'zone')" class="cell-line cell-ellipsis" v-html="highlightSearchHtml('域：' + row.dstZone)" />
                     <ElTooltip
                       v-if="isFieldVisible('dst', 'ip')"
@@ -2792,6 +3540,17 @@ doSearch();
                         v-html="highlightSearchHtml(row.dstIp?.length ? 'IP：' + row.dstIp.join('，') : 'IP：-')"
                       />
                     </ElTooltip>
+                    <div v-if="isFieldVisible('dst', 'dnat') && row.dnatDest" class="nat-cell-line">
+                      <ElTooltip
+                        v-if="row.dnatRules && row.dnatRules.length"
+                        :content="natRulesTooltip(row.dnatRules)"
+                      >
+                        <ElIcon class="nat-icon" @click.stop="openNatDialog(row, 'dnat')"><WarningFilled /></ElIcon>
+                      </ElTooltip>
+                      <ElTooltip :content="row.dnatDest">
+                        <span class="nat-cell-text" v-html="highlightSearchHtml('dnat：' + row.dnatDest)" />
+                      </ElTooltip>
+                    </div>
                   </div>
                 </template>
               </ElTableColumn>
@@ -2824,7 +3583,7 @@ doSearch();
                   <div v-if="row.id" class="cell-two-line optimize-type-cell">
                     <ElTooltip
                       v-if="optimizeTagsDisplay(row).length > 0"
-                      :content="optimizeTagsTip(row)"
+                      content="去优化"
                       placement="top"
                     >
                       <span
@@ -2833,6 +3592,7 @@ doSearch();
                         v-html="highlightSearchHtml(optimizeTagsDisplay(row).join('，'))"
                       />
                     </ElTooltip>
+                    <span v-if="optimizeTagsDisplay(row).length > 0" class="optimize-hover-op">去优化</span>
                     <span v-else class="optimize-text-empty"></span>
                   </div>
                 </template>
@@ -2859,49 +3619,6 @@ doSearch();
                   </div>
                 </template>
               </ElTableColumn>
-              <ElTableColumn v-if="col.key === 'natInfo'" :label="col.label" width="200" :fixed="columnFixedProp(col)">
-                <template #default="{ row }">
-                  <div
-                    v-if="
-                      row.id &&
-                      ((isFieldVisible('natInfo', 'snat') && row.snatSourceIps && row.snatSourceIps.length) ||
-                        (isFieldVisible('natInfo', 'dnat') && row.dnatDest))
-                    "
-                    class="nat-cell"
-                    :class="{
-                      'nat-cell--single':
-                        !(isFieldVisible('natInfo', 'snat') && row.snatSourceIps && row.snatSourceIps.length) ||
-                        !(isFieldVisible('natInfo', 'dnat') && row.dnatDest),
-                    }"
-                  >
-                    <div
-                      v-if="isFieldVisible('natInfo', 'snat') && row.snatSourceIps && row.snatSourceIps.length"
-                      class="nat-cell-line"
-                    >
-                      <ElTooltip
-                        v-if="row.snatRules && row.snatRules.length"
-                        :content="natRulesTooltip(row.snatRules)"
-                      >
-                        <ElIcon class="nat-icon" @click.stop="openNatDialog(row, 'snat')"><WarningFilled /></ElIcon>
-                      </ElTooltip>
-                      <ElTooltip :content="row.snatSourceIps.join('，')">
-                        <span class="nat-cell-text" v-html="highlightSearchHtml('snat：' + row.snatSourceIps.join('，'))" />
-                      </ElTooltip>
-                    </div>
-                    <div v-if="isFieldVisible('natInfo', 'dnat') && row.dnatDest" class="nat-cell-line">
-                      <ElTooltip
-                        v-if="row.dnatRules && row.dnatRules.length"
-                        :content="natRulesTooltip(row.dnatRules)"
-                      >
-                        <ElIcon class="nat-icon" @click.stop="openNatDialog(row, 'dnat')"><WarningFilled /></ElIcon>
-                      </ElTooltip>
-                      <ElTooltip :content="row.dnatDest">
-                        <span class="nat-cell-text" v-html="highlightSearchHtml('dnat：' + row.dnatDest)" />
-                      </ElTooltip>
-                    </div>
-                  </div>
-                </template>
-              </ElTableColumn>
               <ElTableColumn
                 v-if="col.key === 'archive'"
                 :label="col.label"
@@ -2918,16 +3635,6 @@ doSearch();
                       <span v-else class="archive-text archive-text-two-line">&nbsp;</span>
                     </span>
                     <ElIcon v-if="isFieldVisible('archive', 'edit')" class="archive-edit-icon" @click.stop="openArchiveEdit(row)"><Edit /></ElIcon>
-                  </div>
-                </template>
-              </ElTableColumn>
-              <ElTableColumn v-if="col.key === 'remark'" :label="col.label" min-width="180" :fixed="columnFixedProp(col)">
-                <template #default="{ row }">
-                  <div v-if="row.id" class="cell-two-line remark-cell">
-                    <ElTooltip v-if="row.remark" :content="row.remark" placement="top">
-                      <span class="cell-line cell-ellipsis" v-html="highlightSearchHtml(row.remark)" />
-                    </ElTooltip>
-                    <span v-else class="cell-line cell-ellipsis"></span>
                   </div>
                 </template>
               </ElTableColumn>
@@ -2970,7 +3677,7 @@ doSearch();
         </div>
       </div>
     </div>
-    </div>
+    </DeviceTreeLayoutShell>
 
     <!-- NAT 关联信息弹窗 -->
     <ElDialog v-model="natDialogVisible" :title="natDialogData?.title" width="720px">
@@ -3211,8 +3918,199 @@ doSearch();
         </div>
       </div>
     </ElDialog>
-    <ElDialog v-model="optimizeVisible" title="策略优化" width="640px">
-      <div style="min-height: 160px; color: var(--el-text-color-secondary);">策略优化内容后续补充（占位）。</div>
+    <ElDialog
+      v-model="optimizeVisible"
+      title="策略优化"
+      :fullscreen="optimizeMaximized"
+      width="92vw"
+      top="2vh"
+      class="optimize-dialog"
+    >
+      <div class="optimize-dialog__layout">
+        <div class="optimize-dialog__top">
+          <div class="optimize-panel">
+            <div class="optimize-panel__title">当前策略基础信息</div>
+            <div class="optimize-grid">
+              <div v-for="f in optimizeCompareFields" :key="`base-${f.key}`" class="optimize-grid__row">
+                <span class="optimize-grid__k">{{ f.label }}</span>
+                <span class="optimize-grid__v">{{ optimizeFieldValue(optimizeDialogRow, f.key) }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="optimize-panel">
+            <div class="optimize-panel__title">命中类型与建议</div>
+            <div class="optimize-types">
+              <ElButton
+                v-for="typ in optimizeCurrentTypes"
+                :key="typ"
+                size="small"
+                :type="optimizeSelectedType === typ ? 'primary' : 'default'"
+                @click="optimizeSelectedType = typ"
+              >
+                {{ typ }}
+              </ElButton>
+            </div>
+            <div class="optimize-suggestion">{{ optimizeSuggestion }}</div>
+            <div class="optimize-actions">
+              <span class="optimize-actions__label">可选操作</span>
+              <ElButton
+                v-for="act in optimizeActionOptions"
+                :key="act"
+                size="small"
+                :type="optimizeSelectedAction === act ? 'primary' : 'default'"
+                @click="optimizeSelectedAction = act"
+              >
+                {{ act }}
+              </ElButton>
+            </div>
+          </div>
+
+          <div class="optimize-panel optimize-panel--compare">
+            <div class="optimize-panel__title">相关策略对比</div>
+            <div v-if="optimizeRelatedRows.length" class="optimize-compare">
+              <div class="optimize-compare__head">
+                <span>字段</span>
+                <span>当前策略</span>
+                <span>相关策略</span>
+              </div>
+              <div
+                v-for="peer in optimizeRelatedRows"
+                :key="peer.id"
+                class="optimize-compare__block"
+              >
+                <div
+                  v-for="f in optimizeCompareFields"
+                  :key="`${peer.id}-${f.key}`"
+                  class="optimize-compare__row"
+                  :class="{ 'is-diff': optimizeDifferent(optimizeDialogRow, peer, f.key) }"
+                >
+                  <span class="optimize-compare__k">{{ f.label }}</span>
+                  <span class="optimize-compare__v">{{ optimizeFieldValue(optimizeDialogRow, f.key) }}</span>
+                  <span class="optimize-compare__v">{{ optimizeFieldValue(peer, f.key) }}</span>
+                </div>
+              </div>
+            </div>
+            <div v-else class="optimize-empty">当前命中类型暂无相关策略。</div>
+            <div class="optimize-origin-actions">
+              <ElButton size="small" @click="showOriginalConfig(optimizeDialogRow, '当前策略')">当前原始配置</ElButton>
+              <ElButton
+                size="small"
+                :disabled="!optimizeRelatedRows.length"
+                @click="showOriginalConfig(optimizeRelatedRows[0] || null, '对比策略')"
+              >
+                对比原始配置
+              </ElButton>
+              <ElButton size="small" type="primary" plain @click="openConfigCompare">配置对比</ElButton>
+            </div>
+          </div>
+        </div>
+
+        <div class="optimize-dialog__bottom">
+          <div class="optimize-panel__title">配置区 / 命令区</div>
+
+          <div v-if="optimizeShowCommandArea" class="optimize-command-box">
+            <div v-if="optimizeSelectedAction === '删除'" class="optimize-delete-extra">
+              <ElCheckbox
+                v-model="optimizeDeleteRefs"
+                :disabled="optimizeDeleteRefsLocked"
+                @change="onToggleDeleteRefs"
+              >
+                删除引用对象
+              </ElCheckbox>
+              <span v-if="optimizeDeleteRefsMsg" class="optimize-warn">{{ optimizeDeleteRefsMsg }}</span>
+            </div>
+            <ElInput
+              :model-value="buildOptimizeCommand(optimizeSelectedAction)"
+              type="textarea"
+              :rows="9"
+              readonly
+            />
+          </div>
+
+          <div v-else-if="optimizeSelectedAction === '收敛'" class="optimize-form">
+            <div class="optimize-form__row">
+              <span>采集时间范围</span>
+              <ElSelect v-model="optimizeConvergeForm.range" style="width: 220px">
+                <ElOption label="最近7天" value="最近7天" />
+                <ElOption label="最近30天" value="最近30天" />
+                <ElOption label="最近90天" value="最近90天" />
+              </ElSelect>
+              <span>服务访问top</span>
+              <ElSelect v-model="optimizeConvergeForm.serviceTop" style="width: 140px">
+                <ElOption :label="10" :value="10" />
+                <ElOption :label="20" :value="20" />
+                <ElOption :label="50" :value="50" />
+              </ElSelect>
+            </div>
+            <div class="optimize-form__row">
+              <span>收敛方式</span>
+              <ElSelect v-model="optimizeConvergeForm.strategy" style="width: 220px">
+                <ElOption label="按命中优先保留" value="按命中优先保留" />
+                <ElOption label="按最小权限收敛" value="按最小权限收敛" />
+              </ElSelect>
+              <span>合并方式</span>
+              <ElSelect v-model="optimizeConvergeForm.mergeMode" style="width: 220px">
+                <ElOption label="同区域同动作合并" value="同区域同动作合并" />
+                <ElOption label="同方向策略合并" value="同方向策略合并" />
+              </ElSelect>
+            </div>
+            <div class="optimize-form__row">
+              <span>子网掩码</span>
+              <ElSelect v-model="optimizeConvergeForm.mask" style="width: 140px">
+                <ElOption label="/32" value="/32" />
+                <ElOption label="/24" value="/24" />
+                <ElOption label="/16" value="/16" />
+              </ElSelect>
+              <ElButton type="primary" @click="confirmConverge">确定</ElButton>
+            </div>
+          </div>
+
+          <div v-else-if="optimizeSelectedAction === '备注'" class="optimize-form">
+            <div class="optimize-form__row">
+              <span>备注</span>
+              <ElInput
+                v-model="optimizeRemarkInput"
+                maxlength="60"
+                show-word-limit
+                placeholder="请输入备注，最多60字"
+              />
+              <ElButton type="primary" @click="confirmRemark">确定</ElButton>
+            </div>
+          </div>
+
+          <div v-else-if="optimizeSelectedAction === '加白'" class="optimize-form">
+            <div class="optimize-form__row">
+              <span>加白备注</span>
+              <ElInput
+                v-model="optimizeWhitelistInput"
+                maxlength="32"
+                show-word-limit
+                :disabled="optimizeWhitelistSaved"
+                placeholder="请输入加白备注，最多32字"
+              />
+              <ElButton type="primary" :disabled="optimizeWhitelistSaved" @click="saveWhitelist">保存</ElButton>
+            </div>
+          </div>
+
+          <div v-if="optimizeConfigSummary" class="optimize-config-summary">{{ optimizeConfigSummary }}</div>
+          <div v-if="optimizeGeneratedCommand && !optimizeShowCommandArea" class="optimize-command-box optimize-command-box--inline">
+            <ElInput :model-value="optimizeGeneratedCommand" type="textarea" :rows="6" readonly />
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="optimize-dialog__footer">
+          <ElButton @click="optimizeVisible = false">关闭</ElButton>
+          <ElButton type="primary" @click="directDispatchOptimize">直接下发</ElButton>
+          <ElButton type="primary" plain @click="ticketDispatchOptimize">工单下发</ElButton>
+        </div>
+      </template>
+    </ElDialog>
+
+    <ElDialog v-model="optimizeOriginalConfigVisible" :title="optimizeOriginalConfigTitle" width="760px">
+      <pre class="optimize-origin-pre">{{ optimizeOriginalConfigContent }}</pre>
     </ElDialog>
     <ElDialog v-model="batchCommandVisible" title="配置命令" width="640px">
       <div style="min-height: 160px; color: var(--el-text-color-secondary);">配置命令内容后续补充（占位）。</div>
@@ -3384,6 +4282,15 @@ doSearch();
         <div class="archive-edit-row">
           <span class="archive-edit-label">执行人/日期</span>
           <ElInput v-model="archiveForm.executorDate" placeholder="请输入" clearable />
+        </div>
+        <div class="archive-edit-row archive-edit-row--readonly">
+          <span class="archive-edit-label">
+            <span>策略备注</span>
+            <ElTooltip content="数据从配置文件获取，仅读" placement="top">
+              <ElIcon class="archive-lines-tip"><InfoFilled /></ElIcon>
+            </ElTooltip>
+          </span>
+          <ElInput :model-value="archiveEditRow?.remark || ''" readonly placeholder="-" type="textarea" :rows="2" />
         </div>
         <div class="archive-edit-row">
           <span class="archive-edit-label">专线</span>
@@ -3614,10 +4521,29 @@ doSearch();
   font-weight: 600;
   color: var(--el-text-color-secondary);
 }
+.more-search-popover__label--with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.more-search-popover__tip-icon {
+  font-size: 14px;
+  color: var(--el-text-color-secondary);
+  cursor: help;
+  vertical-align: middle;
+}
 .more-search-popover__buttons {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+.more-search-popover__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 1px solid var(--el-border-color-lighter);
 }
 .more-search-pill {
   padding: 4px 12px;
@@ -3813,6 +4739,66 @@ mark.search-hit {
 .search-row.search-row--engine .search-input--engine.search-input--advanced:focus-within {
   box-shadow: 0 0 0 1px var(--el-color-primary) inset;
 }
+.search-row.search-row--engine .search-input--engine.search-input--segmented {
+  display: flex;
+  align-items: stretch;
+  padding: 1px 4px 1px 4px;
+  min-height: var(--search-engine-h);
+  width: 100%;
+  background: #fff;
+  box-sizing: border-box;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px #e2e8f0 inset;
+  transition: box-shadow 0.2s;
+}
+.search-row.search-row--engine .search-input--engine.search-input--segmented:focus-within {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset;
+}
+.search-input--segmented > .search-mode-tabs-wrap--in-input {
+  flex-shrink: 0;
+  align-self: center;
+}
+.segmented-search-body {
+  flex: 1;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  overflow: hidden;
+}
+.segmented-search__label {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  background: #f1f5f9;
+}
+.segmented-search__input {
+  flex: 1;
+  min-width: 72px;
+  border: none;
+  outline: none;
+  padding: 0 10px;
+  font-size: 13px;
+  background: #fff;
+  color: var(--el-text-color-primary);
+}
+.segmented-search__input--keyword {
+  min-width: 120px;
+}
+.segmented-search__suffix {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  padding-left: 4px;
+}
+.more-search-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .search-suffix--compact {
   display: inline-flex;
   align-items: center;
@@ -3876,6 +4862,26 @@ mark.search-hit {
   line-height: 1.45;
   color: var(--el-text-color-secondary);
   max-width: 280px;
+}
+.match-mode-tip__desc--wide {
+  max-width: 320px;
+}
+.match-mode-tip--summary p {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--el-text-color-secondary);
+  max-width: 320px;
+}
+.match-mode-tip--summary p:last-child {
+  margin-bottom: 0;
+}
+.match-mode-tip__category {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.match-mode-tip--summary-line {
+  display: block;
 }
 .any-toggle-row {
   display: inline-flex;
@@ -4547,11 +5553,6 @@ mark.search-hit {
   white-space: normal;
   max-height: 2.7em;
 }
-.remark-cell {
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .tags-text-wrap {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -4577,9 +5578,42 @@ mark.search-hit {
   cursor: pointer;
   color: var(--el-color-primary);
   text-decoration: underline;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+  white-space: normal;
 }
 .optimize-text-link:hover {
   color: var(--el-color-primary-light-3);
+}
+
+.policy-score-line {
+  margin-top: 2px;
+}
+
+.policy-info-cell {
+  max-height: none;
+}
+
+.policy-address-cell {
+  max-height: none;
+}
+
+.policy-score-line :deep(.el-tag) {
+  max-width: 100%;
+}
+.optimize-hover-op {
+  display: none;
+  position: absolute;
+  right: 0;
+  top: -18px;
+  font-size: 12px;
+  color: var(--el-color-primary);
+}
+.optimize-type-cell:hover .optimize-hover-op {
+  display: inline-block;
 }
 .optimize-tags-wrap {
   display: flex;
@@ -4597,6 +5631,187 @@ mark.search-hit {
 }
 .optimize-icon:hover {
   color: var(--el-color-warning-dark-2);
+}
+.optimize-dialog :deep(.el-dialog__body) {
+  padding-top: 10px;
+}
+.optimize-dialog__layout {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 70vh;
+}
+.optimize-dialog__top {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.3fr;
+  gap: 12px;
+  min-height: 0;
+}
+.optimize-panel {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  padding: 10px;
+  min-height: 180px;
+  background: var(--el-fill-color-extra-light);
+}
+.optimize-panel--compare {
+  background: var(--el-bg-color);
+}
+.optimize-panel__title {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.optimize-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.optimize-grid__row {
+  display: grid;
+  grid-template-columns: 92px 1fr;
+  gap: 8px;
+  font-size: 12px;
+}
+.optimize-grid__k {
+  color: var(--el-text-color-secondary);
+}
+.optimize-grid__v {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.optimize-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.optimize-suggestion {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-light);
+  border-radius: 6px;
+  padding: 8px;
+}
+.optimize-actions {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.optimize-actions__label {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  margin-right: 4px;
+}
+.optimize-compare {
+  max-height: 290px;
+  overflow: auto;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+}
+.optimize-compare__head,
+.optimize-compare__row {
+  display: grid;
+  grid-template-columns: 120px 1fr 1fr;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+.optimize-compare__head {
+  position: sticky;
+  top: 0;
+  background: var(--el-fill-color);
+  z-index: 1;
+  font-weight: 600;
+}
+.optimize-compare__block + .optimize-compare__block {
+  border-top: 1px dashed var(--el-border-color-lighter);
+}
+.optimize-compare__row.is-diff {
+  background: rgba(245, 108, 108, 0.08);
+}
+.optimize-compare__k {
+  color: var(--el-text-color-secondary);
+}
+.optimize-compare__v {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.optimize-origin-actions {
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.optimize-empty {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  min-height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.optimize-dialog__bottom {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--el-bg-color);
+}
+.optimize-command-box {
+  margin-top: 6px;
+}
+.optimize-command-box--inline {
+  margin-top: 10px;
+}
+.optimize-delete-extra {
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.optimize-warn {
+  color: var(--el-color-danger);
+  font-size: 12px;
+}
+.optimize-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+.optimize-form__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.optimize-config-summary {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.optimize-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.optimize-origin-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 12px;
+  line-height: 1.5;
 }
 .archive-column-cell .el-table__cell {
   overflow: visible;
@@ -4658,12 +5873,36 @@ mark.search-hit {
   align-items: center;
   gap: 8px;
 }
+.archive-edit-row--readonly {
+  align-items: flex-start;
+}
 .archive-edit-label {
   width: 100px;
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 32px;
 }
 .archive-edit-row .el-input {
   flex: 1;
+}
+.archive-edit-row .el-textarea {
+  flex: 1;
+}
+.archive-edit-lines-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+}
+.archive-lines-tip {
+  flex-shrink: 0;
+  color: var(--el-text-color-secondary);
+  cursor: help;
+}
+.archive-lines-tip:hover {
+  color: var(--el-color-primary);
 }
 .tag-edit-form {
   display: flex;

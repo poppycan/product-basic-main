@@ -1,0 +1,149 @@
+{
+  "version": "v1",
+  "updatedAt": "2026-04-17",
+  "description": "首批页面与弹窗文档映射",
+  "routes": [
+    {
+      "routePath": "/policy-analysis/security-policy",
+      "routeName": "policy-analysis-security-policy",
+      "pageType": "feature",
+      "module": "policy-analysis",
+      "feature": "security-policy",
+      "requirementDocPath": "docs/spec/policy-analysis/security-policy/requirements.md",
+      "taskDocPath": "docs/spec/policy-analysis/security-policy/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-analysis/security-policy.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/policy-analysis/hit-analysis",
+      "routeName": "policy-analysis-hit-analysis",
+      "pageType": "feature",
+      "module": "policy-analysis",
+      "feature": "hit-analysis",
+      "requirementDocPath": "docs/spec/policy-analysis/hit-analysis/requirements.md",
+      "taskDocPath": "docs/spec/policy-analysis/hit-analysis/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-analysis/hit-analysis.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/policy-change/open",
+      "routeName": "policy-change-open",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "open",
+      "requirementDocPath": "docs/spec/policy-change/open/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/open/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change-open.md",
+      "dialogs": [
+        {
+          "dialogKey": "policy-change-open-add",
+          "requirementDocPath": "docs/spec/policy-change/open/dialogs/policy-change-open-add/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-change-open-add.md"
+        },
+        {
+          "dialogKey": "policy-change-open-adjust",
+          "requirementDocPath": "docs/spec/policy-change/open/dialogs/policy-change-open-adjust/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-change-open-adjust.md"
+        }
+      ]
+    },
+    {
+      "routePath": "/policy-change/nat-open",
+      "routeName": "policy-change-nat-open",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "nat-open",
+      "requirementDocPath": "docs/spec/policy-change/nat-open/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/nat-open/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change/nat-open.md",
+      "dialogs": [
+        {
+          "dialogKey": "policy-change-nat-open-add",
+          "requirementDocPath": "docs/spec/policy-change/nat-open/dialogs/policy-change-nat-open-add/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-change-nat-open-add.md"
+        }
+      ]
+    },
+    {
+      "routePath": "/policy-change/open-detail",
+      "routeName": "policy-change-open-detail",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "open-detail",
+      "requirementDocPath": "docs/spec/policy-change/open-detail/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/open-detail/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change/open-detail.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/policy-change/modify",
+      "routeName": "policy-change-modify",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "modify",
+      "requirementDocPath": "docs/spec/policy-change/modify/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/modify/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change/modify.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/policy-change/edit",
+      "routeName": "policy-change-edit",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "edit",
+      "requirementDocPath": "docs/spec/policy-change/edit/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/edit/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change/edit.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/policy-change/recycle",
+      "routeName": "policy-change-recycle",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "recycle",
+      "requirementDocPath": "docs/spec/policy-change/recycle/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/recycle/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change/recycle.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/device-management",
+      "routeName": "device-management",
+      "pageType": "feature",
+      "module": "platform-center",
+      "feature": "device-management",
+      "requirementDocPath": "docs/spec/platform-center/device-management/requirements.md",
+      "taskDocPath": "docs/spec/platform-center/device-management/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/device-management.md",
+      "dialogs": [
+        {
+          "dialogKey": "device-management-add-device",
+          "requirementDocPath": "docs/spec/platform-center/device-management/dialogs/device-management-add-device/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/device-management-add-device.md"
+        },
+        {
+          "dialogKey": "device-management-batch-edit",
+          "requirementDocPath": "docs/spec/platform-center/device-management/dialogs/device-management-batch-edit/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/device-management-batch-edit.md"
+        },
+        {
+          "dialogKey": "device-management-import",
+          "requirementDocPath": "docs/spec/platform-center/device-management/dialogs/device-management-import/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/device-management-import.md"
+        },
+        {
+          "dialogKey": "device-management-fetch-update",
+          "requirementDocPath": "docs/spec/platform-center/device-management/dialogs/device-management-fetch-update/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/device-management-fetch-update.md"
+        },
+        {
+          "dialogKey": "device-management-row-action",
+          "requirementDocPath": "docs/spec/platform-center/device-management/dialogs/device-management-row-action/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/device-management-row-action.md"
+        }
+      ]
+    }
+  ]
+}

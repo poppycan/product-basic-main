@@ -19,10 +19,13 @@ const props = withDefaults(
     ariaLabel?: string;
     /** 选择器区域宽度（px），与 datetimerange 两段「年月日 时分秒」展示匹配 */
     pickerWidth?: number;
+    /** 是否展示左侧日历图标（命中分析等页可关闭以收紧布局） */
+    showIcon?: boolean;
   }>(),
   {
     ariaLabel: '时间过滤',
     pickerWidth: 400,
+    showIcon: true,
   },
 );
 
@@ -90,8 +93,9 @@ const defaultTime: [Date, Date] = [
 </script>
 
 <template>
-  <div class="time-filter-bar">
+  <div class="time-filter-bar" :class="{ 'time-filter-bar--no-icon': !showIcon }">
     <span
+      v-if="showIcon"
       class="time-filter-bar__icon-wrap"
       role="img"
       :aria-label="ariaLabel"
@@ -125,6 +129,10 @@ const defaultTime: [Date, Date] = [
   padding-bottom: 10px;
   border-bottom: 1px solid var(--el-border-color-lighter);
   flex-shrink: 0;
+}
+
+.time-filter-bar--no-icon {
+  gap: 0;
 }
 
 .time-filter-bar__icon-wrap {
