@@ -40,6 +40,7 @@ export interface NatOpenListRow {
   natType: NatAddrType;
   idMode: NatIdMode;
   policyIdDisplay: string;
+  policyName?: string;
   policySourcePreview: string;
   vr: string;
   srcZone: string;
@@ -80,6 +81,7 @@ export interface NatOpenFormState {
   natType: NatAddrType;
   idMode: NatIdMode;
   customId: string;
+  policyName: string;
   vr: string;
   srcZone: string;
   srcIp: string;
@@ -107,6 +109,7 @@ export function defaultNatFormState(): NatOpenFormState {
     natType: 'NAT',
     idMode: 'system',
     customId: '',
+    policyName: '',
     vr: '',
     srcZone: 'any',
     srcIp: '',

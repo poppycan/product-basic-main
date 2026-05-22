@@ -20,7 +20,6 @@ import {
   type UploadRawFile,
   type UploadUserFile,
 } from 'element-plus';
-import * as XLSX from 'xlsx';
 import PageHeader from '@/components/PageHeader.vue';
 import PageContent from '@/components/PageContent.vue';
 import PolicyChangeHeaderBreadcrumb from '@/components/PolicyChangeHeaderBreadcrumb.vue';
@@ -33,6 +32,7 @@ import TableColumnSettingPopover from '@/components/TableColumnSettingPopover.vu
 import { useTableColumnSettings } from '@/composables/useTableColumnSettings';
 import type { ColumnDef, ColumnFieldDef } from '@/types/table-column-setting';
 import type { AdjustDialogDeviceRow, AdjustSavePayload } from '@/types/policy-change-adjust';
+import { getApprovalMapByPolicyId, submitApprovalRecords, type IssuanceMode } from '@/utils/policyChangeApproval';
 
 type StatKey = 'all' | 'incomplete' | 'completed' | 'cancelled';
 type RowStatus = 'incomplete' | 'completed' | 'cancelled';
@@ -64,6 +64,21 @@ interface OpenRow {
   deviceStates: DeviceState[];
   /** Excel 导入后后台异步计算目标防火墙 */
   firewallCalcPending?: boolean;
+  /** 新增能力：域名配置 */
+  domain?: string;
+  /** 新增能力：日志开关 */
+  logEnabled?: boolean;
+  /** 保存并分析后的开通目标设备结果快照，供查看页直接回显 */
+  analyzedDeviceRows?: AddDeviceRow[];
+}
+
+let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
+
+function loadXlsx() {
+  if (!xlsxModulePromise) {
+    xlsxModulePromise = import('xlsx');
+  }
+  return xlsxModulePromise;
 }
 
 interface PersistedImportedOpenRow extends Omit<OpenRow, 'createdAt' | 'endedAt'> {
@@ -160,7 +175,13 @@ const POLICY_TICKET_OPTIONS = [
 ];
 
 /** 新建弹窗：源 IP / 目的 IP 共用 hover 说明 */
-const ADD_FORM_IP_TOOLTIP = 'IPv4/IPv6，支持范围与掩码；不填为 any';
+const ADD_FORM_IP_TOOLTIP = [
+  'IPv4/IPv6，支持范围与掩码；不填为 any',
+  '支持通配符输入，如192.168.1.0/0.0.0.255',
+].join('\n');
+
+const ADD_FORM_DOMAIN_TOOLTIP =
+  '域名与目的地址（除any）不可同时配置，若都配置优先下发域名，多个域名英文逗号隔开';
 
 /** 策略备注：格式与示例（hover 多行换行） */
 const ADD_FORM_REMARK_TOOLTIP_LINES = [
@@ -278,12 +299,48 @@ function isValidIpToken(token: string): boolean {
     const maskNum = Number(mask);
     return isValidIPv4(ip) && maskNum >= 0 && maskNum <= 32;
   }
+  if (/^\d{1,3}(\.\d{1,3}){3}\/\d{1,3}(\.\d{1,3}){3}$/.test(t)) {
+    const [ip, wildcard] = t.split('/');
+    return Boolean(ip && wildcard && isValidIPv4(ip) && isValidIPv4(wildcard));
+  }
   if (/^\d{1,3}(\.\d{1,3}){3}\s*-\s*\d{1,3}(\.\d{1,3}){3}$/.test(t)) {
     const [startIp, endIp] = t.split('-').map((x) => x.trim());
     if (!startIp || !endIp) return false;
     return isValidIPv4(startIp) && isValidIPv4(endIp);
   }
   return false;
+}
+
+function wildcardToPrefix(wildcard: string): number | null {
+  if (!isValidIPv4(wildcard)) return null;
+  const bits = wildcard
+    .split('.')
+    .map((seg) => 255 - Number(seg))
+    .map((n) => n.toString(2).padStart(8, '0'))
+    .join('');
+  if (!/^1*0*$/.test(bits)) return null;
+  return bits.indexOf('0') === -1 ? 32 : bits.indexOf('0');
+}
+
+function normalizeWildcardIpToken(token: string): string {
+  const t = token.trim();
+  if (!/^\d{1,3}(\.\d{1,3}){3}\/\d{1,3}(\.\d{1,3}){3}$/.test(t)) return t;
+  const [ip, wildcard] = t.split('/');
+  if (!ip || !wildcard) return t;
+  const prefix = wildcardToPrefix(wildcard);
+  if (prefix === null) return t;
+  return `${ip}/${prefix}`;
+}
+
+function normalizeIpFieldForDisplay(value: string): string {
+  const text = value.trim();
+  if (!text) return text;
+  return text
+    .split(/[\n,;]+/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .map((token) => normalizeWildcardIpToken(token))
+    .join(', ');
 }
 
 function validateIpField(value: string): boolean {
@@ -365,6 +422,7 @@ function parseRowToRaw(obj: Record<string, unknown>): ImportPolicyRaw {
 }
 
 async function parseExcelRows(file: File): Promise<ImportPolicyRaw[]> {
+  const XLSX = await loadXlsx();
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: 'array' });
   const firstSheet = wb.SheetNames[0];
@@ -427,7 +485,8 @@ function validateImportRows(rows: ImportPolicyRaw[]): {
   return { validRows, invalidRows };
 }
 
-function exportInvalidRowsAsExcel(rows: ImportPolicyInvalid[]) {
+async function exportInvalidRowsAsExcel(rows: ImportPolicyInvalid[]) {
+  const XLSX = await loadXlsx();
   const data = rows.map((item) => ({
     行号: item.rowNo,
     策略名称: item.raw.策略名称,
@@ -445,7 +504,8 @@ function exportInvalidRowsAsExcel(rows: ImportPolicyInvalid[]) {
   XLSX.writeFile(wb, `策略开通-无效条目-${Date.now()}.xlsx`);
 }
 
-function downloadImportTemplate() {
+async function downloadImportTemplate() {
+  const XLSX = await loadXlsx();
   const ws = XLSX.utils.aoa_to_sheet([
     EXCEL_TEMPLATE_HEADERS as unknown as string[],
     ['示例策略', '192.168.1.10', '10.0.0.10', 'TCP', '443', '', '示例备注'],
@@ -498,6 +558,16 @@ const qFirewall = ref('');
 const qSearchStatus = ref<'' | RowStatus>('');
 const qRemark = ref('');
 const qChangeSource = ref('');
+const qName = ref('');
+const qSrcIp = ref('');
+const qDstIp = ref('');
+const qService = ref('');
+const qAction = ref<'' | 'allow' | 'deny'>('');
+const qValidUntil = ref('');
+const qSrcOwner = ref('');
+const qDstOwner = ref('');
+const qCreatedAt = ref('');
+const qEndedAt = ref('');
 const qPolicyTicket = ref('');
 const qChangeReason = ref('');
 const moreFilterVisible = ref(false);
@@ -560,6 +630,8 @@ const addProtocol = ref('tcpudp');
 const addPolicyName = ref('');
 const addSrcIp = ref('');
 const addDstIp = ref('');
+const addDomain = ref('');
+const addLogEnabled = ref(false);
 const addPort = ref('');
 const addRemark = ref('');
 const addSrcOwner = ref('');
@@ -603,6 +675,12 @@ interface AddDeviceRow {
   /** 错误信息，多行 */
   errorInfo: string;
   createdAt: string;
+  approvalStatus: '未提交' | '待审批' | '同意' | '拒绝' | '已超时';
+  approvalRemark: string;
+  approvalSubmitTime: string;
+  approvalTime: string;
+  adjustDomain?: string;
+  adjustApps?: string[];
 }
 
 /** 验证提示：含屏蔽下发规则说明（hover） */
@@ -617,17 +695,26 @@ const ADD_VERIFY_BLOCK_TOOLTIP = [
 const addDeviceTableRows = ref<AddDeviceRow[]>([]);
 const deviceRowsByPolicyId = ref<Record<string, AddDeviceRow[]>>({});
 
+const issuanceConfigVisible = ref(false);
+const issuanceMode = ref<IssuanceMode>('immediate');
+const issuanceScheduleTime = ref('');
+const issuanceApprovalDeadline = ref('');
+const issuanceSubmitContext = ref<{ policyId: string; rows: AddDeviceRow[] } | null>(null);
+
 const adjustDialogVisible = ref(false);
 const adjustTargetRow = ref<AddDeviceRow | null>(null);
 
 const adjustDialogDeviceRow = computed((): AdjustDialogDeviceRow | null => {
   const r = adjustTargetRow.value;
   if (!r) return null;
+  const fallbackDomain = viewVisible.value ? (viewRow.value?.domain ?? '') : addDomain.value.trim();
   return {
     id: r.id,
     policyName: r.policyName,
     src: r.src,
     dst: r.dst,
+    domainText: r.adjustDomain ?? fallbackDomain,
+    appNames: r.adjustApps ?? [],
     service: r.service,
     action: r.action,
     validUntil: r.validUntil,
@@ -648,10 +735,24 @@ function onAdjustDialogSave(payload: AdjustSavePayload) {
   if (!r) return;
   r.execStatusTag = payload.execStatusTag;
   r.execStatusTime = payload.execStatusTime;
+  r.adjustDomain = payload.domainText?.trim() ?? '';
+  r.adjustApps = payload.appNames ? [...payload.appNames] : [];
+  if (payload.effectiveDst) {
+    r.dst = payload.effectiveDst;
+  }
 }
 
 watch(adjustDialogVisible, (open) => {
   if (!open) adjustTargetRow.value = null;
+});
+
+watch(issuanceConfigVisible, (open) => {
+  if (!open) {
+    issuanceMode.value = 'immediate';
+    issuanceScheduleTime.value = '';
+    issuanceApprovalDeadline.value = '';
+    issuanceSubmitContext.value = null;
+  }
 });
 
 const addDialogTableEmptyText = computed(() =>
@@ -689,6 +790,8 @@ function resetAddDialogUi() {
   addPolicyName.value = '';
   addSrcIp.value = '';
   addDstIp.value = '';
+  addDomain.value = '';
+  addLogEnabled.value = false;
   addPort.value = '';
   addRemark.value = '';
   addSrcOwner.value = '';
@@ -772,6 +875,10 @@ function buildAddDeviceTableRows(
       verifyBlockIssuance: false,
       errorInfo: '',
       createdAt: t(0),
+      approvalStatus: '未提交',
+      approvalRemark: '',
+      approvalSubmitTime: '',
+      approvalTime: '',
     },
     {
       id: 'd2',
@@ -796,6 +903,10 @@ function buildAddDeviceTableRows(
       errorInfo:
         '策略下发失败：连接防火墙超时\n策略校验：区域对象解析异常\n命令预览：区域为空导致拒绝',
       createdAt: t(-60),
+      approvalStatus: '未提交',
+      approvalRemark: '',
+      approvalSubmitTime: '',
+      approvalTime: '',
     },
     {
       id: 'd3',
@@ -818,6 +929,10 @@ function buildAddDeviceTableRows(
       verifyBlockIssuance: false,
       errorInfo: '',
       createdAt: t(-120),
+      approvalStatus: '未提交',
+      approvalRemark: '',
+      approvalSubmitTime: '',
+      approvalTime: '',
     },
     {
       id: 'd4',
@@ -840,6 +955,10 @@ function buildAddDeviceTableRows(
       verifyBlockIssuance: false,
       errorInfo: '回撤成功：已从设备移除对应策略条目',
       createdAt: t(-180),
+      approvalStatus: '未提交',
+      approvalRemark: '',
+      approvalSubmitTime: '',
+      approvalTime: '',
     },
     {
       id: 'd5',
@@ -863,11 +982,134 @@ function buildAddDeviceTableRows(
       errorInfo:
         '策略回撤失败：设备返回业务错误码 0x4A\n二次校验：配置命令无效，区域为空',
       createdAt: t(-240),
+      approvalStatus: '未提交',
+      approvalRemark: '',
+      approvalSubmitTime: '',
+      approvalTime: '',
     },
   ];
 }
 
-function buildDeviceRowsForPolicy(row: Pick<OpenRow, 'id' | 'name' | 'srcIp' | 'dstIp' | 'service' | 'validUntil' | 'remark' | 'deviceStates' | 'firewalls'>) {
+function applyApprovalStateToRows(policyId: string, rows: AddDeviceRow[]) {
+  const approvalMap = getApprovalMapByPolicyId(policyId);
+  rows.forEach((row) => {
+    const hit = approvalMap[row.id];
+    if (!hit) return;
+    row.approvalStatus = hit.approvalStatus;
+    row.approvalRemark = hit.approvalRemark;
+    row.approvalSubmitTime = hit.approvalSubmitTime;
+    row.approvalTime = hit.approvalTime;
+  });
+}
+
+function parseDateTimeValue(value: string) {
+  const ts = Date.parse(value.replace(/-/g, '/'));
+  return Number.isNaN(ts) ? NaN : ts;
+}
+
+function submitRowsForApproval(
+  policyId: string,
+  rows: AddDeviceRow[],
+  config: { issuanceMode: IssuanceMode; scheduledIssueAt?: string; approvalDeadlineAt: string },
+  options?: { silent?: boolean },
+) {
+  if (rows.length === 0) {
+    ElMessage.warning('请先完成保存并分析后再提交审批');
+    return;
+  }
+  const { submitTime } = submitApprovalRecords(policyId, rows, config);
+  rows.forEach((row) => {
+    row.execStatusTag = '待下发';
+    row.execStatusTime = '';
+    row.approvalStatus = '待审批';
+    row.approvalSubmitTime = submitTime;
+  });
+  if (!options?.silent) {
+    ElMessage.success('已提交审批，状态更新为待审批');
+  }
+}
+
+function openIssuanceConfig(policyId: string, rows: AddDeviceRow[]) {
+  if (rows.length === 0) {
+    ElMessage.warning('请先完成保存并分析后再提交审批');
+    return;
+  }
+  issuanceSubmitContext.value = { policyId, rows };
+  issuanceMode.value = 'immediate';
+  issuanceScheduleTime.value = '';
+  issuanceApprovalDeadline.value = '';
+  issuanceConfigVisible.value = true;
+}
+
+function confirmIssuanceConfig() {
+  const ctx = issuanceSubmitContext.value;
+  if (!ctx) return;
+  if (!issuanceApprovalDeadline.value.trim()) {
+    ElMessage.warning('请选择审批超时节点');
+    return;
+  }
+  if (issuanceMode.value === 'scheduled' && !issuanceScheduleTime.value.trim()) {
+    ElMessage.warning('请选择指定时间');
+    return;
+  }
+  if (issuanceMode.value === 'scheduled') {
+    const scheduledTs = parseDateTimeValue(issuanceScheduleTime.value.trim());
+    const deadlineTs = parseDateTimeValue(issuanceApprovalDeadline.value.trim());
+    if (!Number.isNaN(scheduledTs) && !Number.isNaN(deadlineTs) && deadlineTs > scheduledTs) {
+      ElMessage.warning('审批超时节点不能晚于指定时间');
+      return;
+    }
+  }
+  submitRowsForApproval(
+    ctx.policyId,
+    ctx.rows,
+    {
+      issuanceMode: issuanceMode.value,
+      scheduledIssueAt: issuanceMode.value === 'scheduled' ? issuanceScheduleTime.value.trim() : '',
+      approvalDeadlineAt: issuanceApprovalDeadline.value.trim(),
+    },
+    { silent: true },
+  );
+  issuanceConfigVisible.value = false;
+  issuanceSubmitContext.value = null;
+  ElMessage.success('已提交等待管理员审批');
+}
+
+function onSubmitAddDialogApproval() {
+  if (!addCurrentRowId.value) {
+    ElMessage.warning('请先保存并分析后再提交审批');
+    return;
+  }
+  openIssuanceConfig(addCurrentRowId.value, addDeviceTableRows.value);
+}
+
+function onSubmitViewDialogApproval() {
+  if (!viewRow.value) return;
+  openIssuanceConfig(viewRow.value.id, viewDeviceTableRows.value);
+}
+
+function onSubmitAddRowIssuance(row: AddDeviceRow) {
+  if (!addCurrentRowId.value) {
+    ElMessage.warning('请先保存并分析后再提交审批');
+    return;
+  }
+  openIssuanceConfig(addCurrentRowId.value, [row]);
+}
+
+function onSubmitViewRowIssuance(row: AddDeviceRow) {
+  if (!viewRow.value) return;
+  openIssuanceConfig(viewRow.value.id, [row]);
+}
+
+function buildDeviceRowsForPolicy(
+  row: Pick<OpenRow, 'id' | 'name' | 'srcIp' | 'dstIp' | 'service' | 'validUntil' | 'remark' | 'deviceStates' | 'firewalls' | 'analyzedDeviceRows'>,
+  forceRebuild = false,
+) {
+  if (!forceRebuild && row.analyzedDeviceRows && row.analyzedDeviceRows.length > 0) {
+    applyApprovalStateToRows(row.id, row.analyzedDeviceRows);
+    deviceRowsByPolicyId.value[row.id] = row.analyzedDeviceRows;
+    return row.analyzedDeviceRows;
+  }
   const now = new Date();
   const src = row.srcIp.trim() || '0.0.0.0';
   const dst = row.dstIp.trim() || '0.0.0.0';
@@ -882,7 +1124,9 @@ function buildDeviceRowsForPolicy(row: Pick<OpenRow, 'id' | 'name' | 'srcIp' | '
     row.remark.trim(),
     now,
   );
+  applyApprovalStateToRows(row.id, rows);
   deviceRowsByPolicyId.value[row.id] = rows;
+  row.analyzedDeviceRows = rows;
   return rows;
 }
 
@@ -893,6 +1137,11 @@ function getStoredDeviceRows(policyId: string) {
 function ensureViewDeviceRows(row: OpenRow) {
   const storedRows = getStoredDeviceRows(row.id);
   if (storedRows.length > 0) return storedRows;
+  if (row.analyzedDeviceRows && row.analyzedDeviceRows.length > 0) {
+    applyApprovalStateToRows(row.id, row.analyzedDeviceRows);
+    deviceRowsByPolicyId.value[row.id] = row.analyzedDeviceRows;
+    return row.analyzedDeviceRows;
+  }
   if (row.deviceStates.length === 0 && !row.firewalls.trim()) return [];
   return buildDeviceRowsForPolicy(row);
 }
@@ -949,8 +1198,13 @@ function onAddSaveAnalyze() {
   if (!validateAddOpenPolicyFields()) return;
 
   const name = addPolicyName.value.trim();
-  const src = addSrcIp.value.trim() || 'any';
-  const dst = addDstIp.value.trim() || 'any';
+  const src = normalizeIpFieldForDisplay(addSrcIp.value) || 'any';
+  const domainText = addDomain.value.trim();
+  let dst = normalizeIpFieldForDisplay(addDstIp.value) || 'any';
+  if (domainText && dst.toLowerCase() !== 'any') {
+    ElMessage.info('域名与目的地址（除any）不可同时配置，已按域名优先将目的IP按any处理');
+    dst = 'any';
+  }
   const service = buildServiceFromAddForm();
   const validStr = displayValidUntilForSave();
   const now = new Date();
@@ -978,6 +1232,9 @@ function onAddSaveAnalyze() {
     changeReason: '策略开通',
     showRollback: true,
     deviceStates: ['pending', 'failed'],
+    domain: domainText,
+    logEnabled: addLogEnabled.value,
+    analyzedDeviceRows: [],
   });
 
   const deviceRows = buildAddDeviceTableRows(
@@ -991,7 +1248,10 @@ function onAddSaveAnalyze() {
   );
   addCurrentRowId.value = newId;
   addDeviceTableRows.value = deviceRows;
+  applyApprovalStateToRows(newId, addDeviceTableRows.value);
   deviceRowsByPolicyId.value[newId] = deviceRows;
+  const inserted = mockAll.value.find((row) => row.id === newId);
+  if (inserted) inserted.analyzedDeviceRows = deviceRows;
 
   addDialogAnalyzed.value = true;
   addOpenInfoNames.value = [];
@@ -1387,8 +1647,31 @@ function matchQuery(row: OpenRow) {
   if (fw && !row.firewalls.includes(fw)) return false;
   const st = qSearchStatus.value;
   if (st && row.rowStatus !== st) return false;
+  const name = qName.value.trim();
+  if (name && !row.name.includes(name)) return false;
+  const srcIp = qSrcIp.value.trim();
+  if (srcIp && !row.srcIp.includes(srcIp)) return false;
+  const dstIp = qDstIp.value.trim();
+  if (dstIp && !row.dstIp.includes(dstIp)) return false;
+  const svc = qService.value.trim();
+  if (svc && !row.service.includes(svc)) return false;
+  const act = qAction.value;
+  if (act && row.action !== act) return false;
+  const valid = qValidUntil.value.trim();
+  if (valid && !row.validUntil.includes(valid)) return false;
   const rm = qRemark.value.trim();
   if (rm && !row.remark.includes(rm)) return false;
+  const srcOwner = qSrcOwner.value.trim();
+  if (srcOwner && !row.srcOwner.includes(srcOwner)) return false;
+  const dstOwner = qDstOwner.value.trim();
+  if (dstOwner && !row.dstOwner.includes(dstOwner)) return false;
+  const createdAt = qCreatedAt.value.trim();
+  if (createdAt && !formatDateTime(row.createdAt).includes(createdAt)) return false;
+  const endedAt = qEndedAt.value.trim();
+  if (endedAt) {
+    const endedAtText = row.endedAt ? formatDateTime(row.endedAt) : '';
+    if (!endedAtText.includes(endedAt)) return false;
+  }
   const cs = qChangeSource.value;
   if (cs && row.changeSource !== cs) return false;
   const pt = qPolicyTicket.value;
@@ -1517,8 +1800,8 @@ function onViewSaveAnalyze() {
     ElMessage.warning('请选择结束时间');
     return;
   }
-  const srcNormalized = src || '0.0.0.0';
-  const dstNormalized = dst || '0.0.0.0';
+  const srcNormalized = normalizeIpFieldForDisplay(src) || '0.0.0.0';
+  const dstNormalized = normalizeIpFieldForDisplay(dst) || '0.0.0.0';
   const portNormalized = port || '0.0.0.0';
   const validUntil =
     viewValidUntilType.value === 'permanent' ? '永久有效' : viewValidEndDate.value.trim();
@@ -1542,7 +1825,7 @@ function onViewSaveAnalyze() {
     target.deviceStates = ['pending', 'failed'];
   }
 
-  viewDeviceTableRows.value = buildDeviceRowsForPolicy(target);
+  viewDeviceTableRows.value = buildDeviceRowsForPolicy(target, true);
 
   viewRow.value = { ...target };
   ElMessage.success('已保存并分析');
@@ -1551,7 +1834,17 @@ function onViewSaveAnalyze() {
 function clearQuery() {
   qFirewall.value = '';
   qSearchStatus.value = '';
+  qName.value = '';
+  qSrcIp.value = '';
+  qDstIp.value = '';
+  qService.value = '';
+  qAction.value = '';
+  qValidUntil.value = '';
   qRemark.value = '';
+  qSrcOwner.value = '';
+  qDstOwner.value = '';
+  qCreatedAt.value = '';
+  qEndedAt.value = '';
   qChangeSource.value = '';
   qPolicyTicket.value = '';
   qChangeReason.value = '';
@@ -1712,13 +2005,56 @@ async function onBatchDelete() {
           <ElPopover
             v-model:visible="moreFilterVisible"
             placement="bottom-start"
-            :width="300"
+            :width="360"
             trigger="click"
           >
             <template #reference>
               <ElButton class="policy-open__filter-icon" :icon="Filter" circle title="更多条件" />
             </template>
             <div class="policy-open__more-pop">
+              <div class="policy-open__more-row">
+                <span class="policy-open__more-label">策略名称</span>
+                <ElInput v-model="qName" clearable placeholder="策略名称" />
+              </div>
+              <div class="policy-open__more-row">
+                <span class="policy-open__more-label">源IP</span>
+                <ElInput v-model="qSrcIp" clearable placeholder="源IP" />
+              </div>
+              <div class="policy-open__more-row">
+                <span class="policy-open__more-label">目的IP</span>
+                <ElInput v-model="qDstIp" clearable placeholder="目的IP" />
+              </div>
+              <div class="policy-open__more-row">
+                <span class="policy-open__more-label">服务</span>
+                <ElInput v-model="qService" clearable placeholder="服务" />
+              </div>
+              <div class="policy-open__more-row">
+                <span class="policy-open__more-label">动作</span>
+                <ElSelect v-model="qAction" clearable placeholder="动作" style="width: 100%">
+                  <ElOption label="允许" value="allow" />
+                  <ElOption label="拒绝" value="deny" />
+                </ElSelect>
+              </div>
+              <div class="policy-open__more-row">
+                <span class="policy-open__more-label">有效期</span>
+                <ElInput v-model="qValidUntil" clearable placeholder="有效期" />
+              </div>
+              <div class="policy-open__more-row">
+                <span class="policy-open__more-label">源责任人</span>
+                <ElInput v-model="qSrcOwner" clearable placeholder="源责任人" />
+              </div>
+              <div class="policy-open__more-row">
+                <span class="policy-open__more-label">目的责任人</span>
+                <ElInput v-model="qDstOwner" clearable placeholder="目的责任人" />
+              </div>
+              <div class="policy-open__more-row">
+                <span class="policy-open__more-label">创建时间</span>
+                <ElInput v-model="qCreatedAt" clearable placeholder="创建时间（支持模糊）" />
+              </div>
+              <div class="policy-open__more-row">
+                <span class="policy-open__more-label">结束时间</span>
+                <ElInput v-model="qEndedAt" clearable placeholder="结束时间（支持模糊）" />
+              </div>
               <div class="policy-open__more-row">
                 <span class="policy-open__more-label">策略工单</span>
                 <ElSelect
@@ -2129,6 +2465,25 @@ async function onBatchDelete() {
             <ElFormItem>
               <template #label>
                 <span class="policy-open-add__label-with-help">
+                  域名
+                  <ElTooltip :content="ADD_FORM_DOMAIN_TOOLTIP" placement="top" :show-after="200">
+                    <ElIcon class="policy-open-add__help-icon"><QuestionFilled /></ElIcon>
+                  </ElTooltip>
+                </span>
+              </template>
+              <ElInput
+                v-model="addDomain"
+                maxlength="255"
+                show-word-limit
+                placeholder="多个域名请用英文逗号分隔"
+              />
+            </ElFormItem>
+            <ElFormItem label="开启日志">
+              <ElSwitch v-model="addLogEnabled" inline-prompt active-text="开" inactive-text="关" />
+            </ElFormItem>
+            <ElFormItem>
+              <template #label>
+                <span class="policy-open-add__label-with-help">
                   策略备注
                   <ElTooltip
                     placement="top-start"
@@ -2194,12 +2549,18 @@ async function onBatchDelete() {
           </div>
           <div class="table-toolbar policy-open-add__device-toolbar">
             <ElButton type="primary" size="small" :disabled="!addDialogAnalyzed">调整目标设备</ElButton>
-            <ElButton type="primary" size="small" :disabled="!addDialogAnalyzed">下发配置命令</ElButton>
+            <ElButton type="primary" size="small" :disabled="!addDialogAnalyzed" @click="onSubmitAddDialogApproval"
+              >下发配置命令</ElButton
+            >
             <ElButton type="primary" size="small" :disabled="!addDialogAnalyzed">回撤</ElButton>
           </div>
           <div class="policy-table-container policy-open-add__table-wrap">
             <ElTable
               :data="addDeviceTableRows"
+              :fit="false"
+              class="policy-open-add__device-table"
+              scrollbar-always-on
+              table-layout="auto"
               border
               stripe
               max-height="420"
@@ -2351,6 +2712,28 @@ async function onBatchDelete() {
                       </div>
                     </template>
                   </ElTableColumn>
+                  <ElTableColumn label="审批状态" width="98" align="center">
+                    <template #default="{ row }">
+                      <ElTag size="small" :type="row.approvalStatus === '待审批' ? 'warning' : row.approvalStatus === '同意' ? 'success' : row.approvalStatus === '拒绝' ? 'danger' : row.approvalStatus === '已超时' ? 'warning' : 'info'">
+                        {{ row.approvalStatus }}
+                      </ElTag>
+                    </template>
+                  </ElTableColumn>
+                  <ElTableColumn label="审批备注" min-width="120">
+                    <template #default="{ row }">
+                      <div class="policy-open-add__cell-clamp2">{{ row.approvalRemark || '-' }}</div>
+                    </template>
+                  </ElTableColumn>
+                  <ElTableColumn label="审批提交时间" min-width="150">
+                    <template #default="{ row }">
+                      <div class="policy-open-add__cell-clamp2">{{ row.approvalSubmitTime || '-' }}</div>
+                    </template>
+                  </ElTableColumn>
+                  <ElTableColumn label="审批时间" min-width="150">
+                    <template #default="{ row }">
+                      <div class="policy-open-add__cell-clamp2">{{ row.approvalTime || '-' }}</div>
+                    </template>
+                  </ElTableColumn>
                   <ElTableColumn label="备注" min-width="72">
                     <template #default="{ row }">
                       <ElTooltip
@@ -2428,7 +2811,7 @@ async function onBatchDelete() {
                             <ElButton type="primary" link size="small" disabled>下发</ElButton>
                           </span>
                         </ElTooltip>
-                        <ElButton v-else type="primary" link size="small">下发</ElButton>
+                        <ElButton v-else type="primary" link size="small" @click="onSubmitAddRowIssuance(row)">下发</ElButton>
                       </span>
                     </template>
                   </ElTableColumn>
@@ -2722,12 +3105,18 @@ async function onBatchDelete() {
             </div>
             <div class="table-toolbar policy-open-add__device-toolbar">
               <ElButton type="primary" size="small" :disabled="viewDeviceActionsDisabled">调整目标设备</ElButton>
-              <ElButton type="primary" size="small" :disabled="viewDeviceActionsDisabled">下发配置命令</ElButton>
+              <ElButton type="primary" size="small" :disabled="viewDeviceActionsDisabled" @click="onSubmitViewDialogApproval"
+                >下发配置命令</ElButton
+              >
               <ElButton type="primary" size="small" :disabled="viewDeviceActionsDisabled">回撤</ElButton>
             </div>
             <div class="policy-table-container policy-open-add__table-wrap">
               <ElTable
                 :data="viewDeviceTableRows"
+                :fit="false"
+                class="policy-open-add__device-table"
+                scrollbar-always-on
+                table-layout="auto"
                 border
                 stripe
                 max-height="420"
@@ -2828,6 +3217,28 @@ async function onBatchDelete() {
                     </div>
                   </template>
                 </ElTableColumn>
+                <ElTableColumn label="审批状态" width="98" align="center">
+                  <template #default="{ row }">
+                    <ElTag size="small" :type="row.approvalStatus === '待审批' ? 'warning' : row.approvalStatus === '同意' ? 'success' : row.approvalStatus === '拒绝' ? 'danger' : row.approvalStatus === '已超时' ? 'warning' : 'info'">
+                      {{ row.approvalStatus }}
+                    </ElTag>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="审批备注" min-width="120">
+                  <template #default="{ row }">
+                    <div class="policy-open-add__cell-clamp2">{{ row.approvalRemark || '-' }}</div>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="审批提交时间" min-width="150">
+                  <template #default="{ row }">
+                    <div class="policy-open-add__cell-clamp2">{{ row.approvalSubmitTime || '-' }}</div>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="审批时间" min-width="150">
+                  <template #default="{ row }">
+                    <div class="policy-open-add__cell-clamp2">{{ row.approvalTime || '-' }}</div>
+                  </template>
+                </ElTableColumn>
                 <ElTableColumn label="备注" min-width="72">
                   <template #default="{ row }">
                     <ElTooltip placement="top" :show-after="300" :disabled="!row.remark" :content="row.remark">
@@ -2883,7 +3294,16 @@ async function onBatchDelete() {
                           <ElButton type="primary" link size="small" disabled>下发</ElButton>
                         </span>
                       </ElTooltip>
-                      <ElButton v-else type="primary" link size="small" :disabled="viewFormReadonly">下发</ElButton>
+                      <ElButton
+                        v-else
+                        type="primary"
+                        link
+                        size="small"
+                        :disabled="viewFormReadonly"
+                        @click="onSubmitViewRowIssuance(row)"
+                      >
+                        下发
+                      </ElButton>
                     </span>
                   </template>
                 </ElTableColumn>
@@ -2904,6 +3324,52 @@ async function onBatchDelete() {
           </ElButton>
           <ElButton size="small" @click="viewVisible = false">关闭窗口</ElButton>
         </div>
+      </template>
+    </ElDialog>
+
+    <ElDialog
+      v-model="issuanceConfigVisible"
+      width="480px"
+      align-center
+      destroy-on-close
+    >
+      <template #header="{ titleId, titleClass }">
+        <div class="policy-open-issuance-dialog__header">
+          <span :id="titleId" :class="titleClass">下发配置</span>
+          <DialogPrototypeDoc doc-key="policy-change-open-issuance-config" business-short-name="策略开通" />
+        </div>
+      </template>
+      <ElForm label-width="84px" size="small">
+        <ElFormItem label="下发方式" required>
+          <ElRadioGroup v-model="issuanceMode">
+            <ElRadio label="immediate">立即下发</ElRadio>
+            <ElRadio label="scheduled">定时下发</ElRadio>
+          </ElRadioGroup>
+        </ElFormItem>
+        <ElFormItem v-if="issuanceMode === 'scheduled'" label="指定时间" required>
+          <ElDatePicker
+            v-model="issuanceScheduleTime"
+            type="datetime"
+            placeholder="选择指定时间"
+            format="YYYY-MM-DD HH:mm:ss"
+            value-format="YYYY-MM-DD HH:mm:ss"
+            style="width: 240px"
+          />
+        </ElFormItem>
+        <ElFormItem label="审批超时节点" required>
+          <ElDatePicker
+            v-model="issuanceApprovalDeadline"
+            type="datetime"
+            placeholder="选择审批超时时间"
+            format="YYYY-MM-DD HH:mm:ss"
+            value-format="YYYY-MM-DD HH:mm:ss"
+            style="width: 240px"
+          />
+        </ElFormItem>
+      </ElForm>
+      <template #footer>
+        <ElButton size="small" @click="issuanceConfigVisible = false">取消</ElButton>
+        <ElButton type="primary" size="small" @click="confirmIssuanceConfig">确定</ElButton>
       </template>
     </ElDialog>
   </section>
@@ -2928,6 +3394,13 @@ async function onBatchDelete() {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.policy-open-issuance-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 /* 页体卡片：占满主区域高度，内部滚动不把横向条沉到整页底部（见 UI 规范 4.2） */
@@ -3423,7 +3896,18 @@ async function onBatchDelete() {
   flex: 1;
   min-height: 0;
   max-height: none;
+  padding-bottom: 8px;
+  box-sizing: border-box;
 }
+
+.policy-open-add__panel--devices .policy-open-add__device-table :deep(.el-table__inner-wrapper) {
+  padding-bottom: 8px;
+}
+
+.policy-open-add__panel--devices .policy-open-add__device-table :deep(.el-scrollbar__bar.is-horizontal) {
+  bottom: 0;
+}
+
 
 .policy-open-add__abnormal {
   font-size: 12px;

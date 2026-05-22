@@ -16,12 +16,12 @@ import {
   ElTag,
   ElTooltip,
   ElMessage,
-  ElMessageBox,
   ElPopover,
   ElProgress,
   ElCheckbox,
   ElCheckboxGroup,
   ElSwitch,
+  ElUpload,
 } from 'element-plus';
 import {
   Refresh,
@@ -36,7 +36,6 @@ import {
   Setting,
   Plus,
   InfoFilled,
-  Link,
   Edit,
   Top,
   Bottom,
@@ -45,20 +44,22 @@ import {
   DArrowLeft,
   DArrowRight,
   Rank,
+  Operation,
 } from '@element-plus/icons-vue';
 import DeviceTreeLayoutShell from '@/components/DeviceTreeLayoutShell.vue';
 import PageContent from '@/components/PageContent.vue';
 import SecurityPolicyDeviceTree from '@/components/SecurityPolicyDeviceTree.vue';
+import DialogPrototypeDoc from '@/components/DialogPrototypeDoc.vue';
 import {
   mockTagStats,
   mockBusinessTagList,
   mockPolicies,
   searchPolicies,
-  computeNormalFieldStats,
-  policyRowMatchesFieldLabel,
   tokenizeQuery,
   normalCompareOpEnabledForTarget,
-  resolveNormalFieldDistributionMode,
+  extraFiltersHasAny,
+  SECURITY_POLICY_SCORE_LEVEL_META,
+  SECURITY_POLICY_SCORE_TYPE_META,
 } from '@/api/mock/security-policy';
 import type { BusinessTagItem } from '@/api/mock/security-policy';
 import type {
@@ -69,6 +70,10 @@ import type {
   CommonSearchItem,
   NormalSearchTarget,
   NormalCompareOp,
+  SecurityPolicyScoreLevelKey,
+  SecurityPolicyScoreTypeKey,
+  SecurityPolicyScoreReportItem,
+  SecurityPolicyExtraFilters,
 } from '@/types/security-policy';
 
 const STORAGE_KEY = 'securityPolicy.commonSearches';
@@ -87,148 +92,219 @@ interface AdvancedField {
   valueType: AdvancedValueType;
 }
 
-const searchMode = ref<'normal' | 'advanced'>('normal');
-/** 普通/高级共用：普通为自由文本；高级为字段构建表达式 */
-const searchInput = ref('');
-
-const NORMAL_SEARCH_TARGET_OPTIONS: { value: NormalSearchTarget; label: string }[] = [
-  { value: 'ip_port', label: 'IP+端口' },
-  { value: 'dstip_dstport', label: '目的IP+目的端口' },
-  { value: 'src_dst_dstport', label: '源IP+目的IP+目的端口' },
-  { value: 'id', label: 'ID' },
-  { value: 'name', label: '名称' },
-  { value: 'desc', label: '描述' },
-  { value: 'optimizeType', label: '优化类型' },
-  { value: 'srcZone', label: '源区域' },
-  { value: 'dstZone', label: '目的区域' },
-  { value: 'action', label: '动作' },
-  { value: 'status', label: '状态' },
-  { value: 'priority', label: '优先级' },
-];
-
-const NORMAL_COMPARE_OP_OPTIONS: { value: NormalCompareOp; label: string }[] = [
-  { value: '>', label: '>' },
-  { value: '<', label: '<' },
-  { value: '=', label: '=' },
-  { value: '>=', label: '≥' },
-  { value: '<=', label: '≤' },
-];
-
-const normalSearchTarget = ref<NormalSearchTarget>('ip_port');
-const normalSegmentValues = ref<string[]>(['', '']);
-const normalKeyword = ref('');
-const normalCompareOp = ref<NormalCompareOp>('');
-
-function segmentCountForTarget(t: NormalSearchTarget): number {
-  if (t === 'ip_port' || t === 'dstip_dstport') return 2;
-  if (t === 'src_dst_dstport') return 3;
-  return 1;
+interface NormalSegmentFieldDef {
+  key: string;
+  label: string;
+  placeholder: string;
+  options?: Array<{ value: string; label: string }>;
 }
 
-const normalSegmentFieldDefs = computed(() => {
-  const t = normalSearchTarget.value;
-  if (t === 'ip_port') {
-    return [
-      { key: 'ip', label: 'IP', placeholder: '支持 IP、IP1–IP2、IP/24、多值' },
-      { key: 'port', label: '端口', placeholder: '支持端口、端口区间、多值' },
-    ];
-  }
-  if (t === 'dstip_dstport') {
-    return [
-      { key: 'dstIp', label: '目的IP', placeholder: '支持 IP、IP1–IP2、IP/24、多值' },
-      { key: 'port', label: '目的端口', placeholder: '支持端口、区间、多值' },
-    ];
-  }
-  if (t === 'src_dst_dstport') {
-    return [
-      { key: 'srcIp', label: '源IP', placeholder: '支持 IP、IP1–IP2、IP/24、多值' },
-      { key: 'dstIp', label: '目的IP', placeholder: '支持 IP、IP1–IP2、IP/24、多值' },
-      { key: 'port', label: '目的端口', placeholder: '支持端口、区间、多值' },
-    ];
-  }
-  const one = (label: string, ph: string) => [{ key: 'v', label, placeholder: ph }];
-  switch (t) {
-    case 'id':
-      return one('ID', '策略 ID');
-    case 'name':
-      return one('名称', '策略名称关键字');
-    case 'desc':
-      return one('描述', '备注/描述关键字');
-    case 'optimizeType':
-      return one('优化类型', '质量/风险标签关键字');
-    case 'srcZone':
-      return one('源区域', '源区域关键字');
-    case 'dstZone':
-      return one('目的区域', '目的区域关键字');
-    case 'action':
-      return one('动作', '允许 / 拒绝');
-    case 'status':
-      return one('状态', '启用 / 停用');
-    case 'priority':
-      return one('优先级', '数字');
-    default:
-      return one('值', '关键字');
-  }
-});
+const searchMode = ref<'normal' | 'advanced'>('normal');
+/** 高级为字段构建表达式时的回显 */
+const searchInput = ref('');
+
+const SCORE_LEVEL_SEARCH_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '高风险', label: '高风险' },
+  { value: '中风险', label: '中风险' },
+  { value: '低风险', label: '低风险' },
+  { value: '无风险', label: '无风险' },
+];
+
+/** 检索栏下方：IP 条件（仅对 IP 类分段参与 mock 比较） */
+const IP_COMPARE_OPTIONS: { value: NormalCompareOp; label: string }[] = [
+  { value: '=', label: 'IP=' },
+  { value: '>=', label: 'IP≥' },
+  { value: '<=', label: 'IP≤' },
+  { value: '>', label: 'IP>' },
+  { value: '<', label: 'IP<' },
+];
+
+/** 固定六段：IP、源 IP、目的 IP、目的端口、名称、关键字 */
+const normalSearchTarget = ref<NormalSearchTarget>('fixed_quad');
+const normalSegmentValues = ref<string[]>(['', '', '', '', '', '']);
+const normalCompareOp = ref<NormalCompareOp>('=');
+
+const normalSegmentFieldDefs = computed<NormalSegmentFieldDef[]>(() => [
+  { key: 'ip', label: 'IP', placeholder: '支持 IP、IP 段、IP/24、多值' },
+  { key: 'srcIp', label: '源', placeholder: '支持 IP、IP 段、多值' },
+  { key: 'dstIp', label: '目的', placeholder: '支持 IP、IP 段、多值' },
+  { key: 'port', label: '端口', placeholder: '支持端口、端口区间、多值' },
+  { key: 'name', label: '名称', placeholder: '支持策略名称模糊匹配' },
+  { key: 'keyword', label: '关键字', placeholder: '支持多关键字模糊匹配' },
+]);
 
 const normalCompareOpEnabled = computed(() => normalCompareOpEnabledForTarget(normalSearchTarget.value));
 
-watch(normalSearchTarget, (t) => {
-  const n = segmentCountForTarget(t);
-  const cur = normalSegmentValues.value;
-  normalSegmentValues.value = Array.from({ length: n }, (_, i) => cur[i] ?? '');
-  if (!normalCompareOpEnabled.value) normalCompareOp.value = '';
-});
-
 watch(normalCompareOpEnabled, (en) => {
-  if (!en) normalCompareOp.value = '';
+  if (!en) normalCompareOp.value = '=';
 });
 
 function buildNormalQueryFingerprint(): string {
-  const parts = [
-    ...normalSegmentValues.value.map((s) => (s ?? '').trim()).filter(Boolean),
-    (normalKeyword.value ?? '').trim(),
-  ].filter(Boolean);
-  return parts.join(' ');
+  return normalSegmentValues.value.map((s) => (s ?? '').trim()).filter(Boolean).join(' ');
 }
+
+function emptyExtraFilters(): SecurityPolicyExtraFilters {
+  return {
+    policyId: '',
+    policyName: '',
+    scoreLevelLabel: '',
+    priority: '',
+    srcZones: [],
+    dstZones: [],
+    srcObjects: [],
+    dstObjects: [],
+    serviceObjects: [],
+    action: '',
+    optimizeType: '',
+    status: '',
+    archive: '',
+  };
+}
+
+const appliedExtraFilters = ref<SecurityPolicyExtraFilters>(emptyExtraFilters());
+const moreSearchDialogVisible = ref(false);
+const draftExtraFilters = ref<SecurityPolicyExtraFilters>(emptyExtraFilters());
 
 const normalHasAnyInput = computed(
-  () => !!(normalKeyword.value.trim() || normalSegmentValues.value.some((s) => (s ?? '').trim()))
+  () =>
+    normalSegmentValues.value.some((s) => (s ?? '').trim()) || extraFiltersHasAny(appliedExtraFilters.value)
 );
 
-const anyMode = ref<SearchParams['anyMode']>('');
+function getScoreLevelMeta(level: SecurityPolicyScoreLevelKey | undefined) {
+  return SECURITY_POLICY_SCORE_LEVEL_META[level ?? 'excellent'];
+}
+
+const HIDDEN_SCORE_TYPE_KEYS = new Set<SecurityPolicyScoreTypeKey>(['lowHit', 'noHit']);
+
+/** 不含 any 为默认；全包含/部分匹配时才允许选「含 any」 */
+const anyMode = ref<SearchParams['anyMode']>('exclude');
 const matchMode = ref<SearchParams['matchMode']>('partial');
 
-/** 「更多检索条件」弹窗：受控 + 草稿，仅点「确定」写回 */
-const moreSearchPopoverVisible = ref(false);
-const draftMatchMode = ref<SearchParams['matchMode']>('partial');
-const draftNormalSearchTarget = ref<NormalSearchTarget>('ip_port');
-const draftNormalCompareOp = ref<NormalCompareOp>('');
-const draftAnyMode = ref<SearchParams['anyMode']>('');
-const draftNormalCompareOpEnabled = computed(() =>
-  normalCompareOpEnabledForTarget(draftNormalSearchTarget.value)
+watch(matchMode, (m) => {
+  if (m === 'equal' || m === 'exclude') {
+    anyMode.value = 'exclude';
+  }
+});
+
+const anyModeOptionsForUi = computed(() => {
+  const allowInclude = matchMode.value === 'partial' || matchMode.value === 'fullInclude';
+  return [
+    { value: 'exclude' as const, label: '不含any', disabled: false },
+    { value: 'include' as const, label: '含any', disabled: !allowInclude },
+  ];
+});
+
+function openMoreSearchDialog() {
+  draftExtraFilters.value = {
+    ...emptyExtraFilters(),
+    ...JSON.parse(JSON.stringify(appliedExtraFilters.value)),
+    srcZones: [...(appliedExtraFilters.value.srcZones ?? [])],
+    dstZones: [...(appliedExtraFilters.value.dstZones ?? [])],
+    srcObjects: [...(appliedExtraFilters.value.srcObjects ?? [])],
+    dstObjects: [...(appliedExtraFilters.value.dstObjects ?? [])],
+    serviceObjects: [...(appliedExtraFilters.value.serviceObjects ?? [])],
+  };
+  moreSearchDialogVisible.value = true;
+}
+
+function confirmMoreSearchDialog() {
+  appliedExtraFilters.value = {
+    ...emptyExtraFilters(),
+    ...JSON.parse(JSON.stringify(draftExtraFilters.value)),
+    srcZones: [...(draftExtraFilters.value.srcZones ?? [])],
+    dstZones: [...(draftExtraFilters.value.dstZones ?? [])],
+    srcObjects: [...(draftExtraFilters.value.srcObjects ?? [])],
+    dstObjects: [...(draftExtraFilters.value.dstObjects ?? [])],
+    serviceObjects: [...(draftExtraFilters.value.serviceObjects ?? [])],
+  };
+  moreSearchDialogVisible.value = false;
+  doSearch({ skipEmptyCheck: true });
+}
+
+function cancelMoreSearchDialog() {
+  moreSearchDialogVisible.value = false;
+}
+
+const OPTIMIZE_TYPE_OPTIONS = computed(() =>
+  Object.entries(SECURITY_POLICY_SCORE_TYPE_META)
+    .filter(([key]) => !HIDDEN_SCORE_TYPE_KEYS.has(key as SecurityPolicyScoreTypeKey))
+    .map(([, m]) => ({ value: m.label, label: m.label }))
 );
-watch(draftNormalSearchTarget, (t) => {
-  if (!normalCompareOpEnabledForTarget(t)) draftNormalCompareOp.value = '';
+
+const zoneOptionsSrc = computed(() => {
+  const s = new Set<string>();
+  for (const p of mockPolicies) {
+    if (p.srcZone) s.add(p.srcZone);
+  }
+  return [...s].sort();
 });
-function syncMoreSearchDraft() {
-  draftMatchMode.value = matchMode.value;
-  draftAnyMode.value = anyMode.value;
-  draftNormalSearchTarget.value = normalSearchTarget.value;
-  draftNormalCompareOp.value = normalCompareOp.value;
-}
-watch(moreSearchPopoverVisible, (v) => {
-  if (v) syncMoreSearchDraft();
+const zoneOptionsDst = computed(() => {
+  const s = new Set<string>();
+  for (const p of mockPolicies) {
+    if (p.dstZone) s.add(p.dstZone);
+  }
+  return [...s].sort();
 });
-function onMoreSearchConfirm() {
-  matchMode.value = draftMatchMode.value;
-  normalSearchTarget.value = draftNormalSearchTarget.value;
-  normalCompareOp.value = draftNormalCompareOpEnabled.value ? draftNormalCompareOp.value : '';
-  anyMode.value = draftAnyMode.value;
-  moreSearchPopoverVisible.value = false;
+const objectOptionsSrc = computed(() => {
+  const s = new Set<string>();
+  for (const p of mockPolicies) for (const x of p.srcIp ?? []) if (x) s.add(x);
+  return [...s].sort();
+});
+const objectOptionsDst = computed(() => {
+  const s = new Set<string>();
+  for (const p of mockPolicies) for (const x of p.dstIp ?? []) if (x) s.add(x);
+  return [...s].sort();
+});
+const objectOptionsSvc = computed(() => {
+  const s = new Set<string>();
+  for (const p of mockPolicies) for (const x of p.service ?? []) if (x) s.add(x);
+  return [...s].sort();
+});
+
+type PickerKind = 'srcZone' | 'dstZone' | 'srcObj' | 'dstObj' | 'svcObj' | '';
+const multiPickerVisible = ref(false);
+const multiPickerKind = ref<PickerKind>('');
+const multiPickerSelected = ref<string[]>([]);
+const multiPickerTitle = computed(() => {
+  if (multiPickerKind.value === 'srcZone') return '选择源区域';
+  if (multiPickerKind.value === 'dstZone') return '选择目的区域';
+  if (multiPickerKind.value === 'srcObj') return '选择源对象';
+  if (multiPickerKind.value === 'dstObj') return '选择目的对象';
+  if (multiPickerKind.value === 'svcObj') return '选择服务对象';
+  return '多选';
+});
+const multiPickerOptions = computed(() => {
+  if (multiPickerKind.value === 'srcZone') return zoneOptionsSrc.value;
+  if (multiPickerKind.value === 'dstZone') return zoneOptionsDst.value;
+  if (multiPickerKind.value === 'srcObj') return objectOptionsSrc.value;
+  if (multiPickerKind.value === 'dstObj') return objectOptionsDst.value;
+  if (multiPickerKind.value === 'svcObj') return objectOptionsSvc.value;
+  return [] as string[];
+});
+
+function openMultiPicker(kind: PickerKind) {
+  multiPickerKind.value = kind;
+  if (kind === 'srcZone') multiPickerSelected.value = [...(draftExtraFilters.value.srcZones ?? [])];
+  else if (kind === 'dstZone') multiPickerSelected.value = [...(draftExtraFilters.value.dstZones ?? [])];
+  else if (kind === 'srcObj') multiPickerSelected.value = [...(draftExtraFilters.value.srcObjects ?? [])];
+  else if (kind === 'dstObj') multiPickerSelected.value = [...(draftExtraFilters.value.dstObjects ?? [])];
+  else if (kind === 'svcObj') multiPickerSelected.value = [...(draftExtraFilters.value.serviceObjects ?? [])];
+  else multiPickerSelected.value = [];
+  multiPickerVisible.value = true;
 }
-function onMoreSearchClose() {
-  moreSearchPopoverVisible.value = false;
+
+function confirmMultiPicker() {
+  const sel = [...multiPickerSelected.value];
+  if (multiPickerKind.value === 'srcZone') draftExtraFilters.value.srcZones = sel;
+  else if (multiPickerKind.value === 'dstZone') draftExtraFilters.value.dstZones = sel;
+  else if (multiPickerKind.value === 'srcObj') draftExtraFilters.value.srcObjects = sel;
+  else if (multiPickerKind.value === 'dstObj') draftExtraFilters.value.dstObjects = sel;
+  else if (multiPickerKind.value === 'svcObj') draftExtraFilters.value.serviceObjects = sel;
+  multiPickerVisible.value = false;
+}
+
+function displayMultiText(arr: string[] | undefined) {
+  return (arr?.length ? arr.join('，') : '') || '点击选择…';
 }
 
 /** 从收藏回显高级表达式时，在尚未重建 token 前用于检索 */
@@ -237,11 +313,12 @@ const tagFilters = ref<TagFilterItem[]>([]);
 
 /** 高级检索可匹配字段（含类型信息） */
 const ADVANCED_FIELDS: AdvancedField[] = [
+  { key: 'ip', label: 'IP', valueType: 'ip' },
   { key: 'srcIp', label: '源IP', valueType: 'ip' },
-  { key: 'srcZone', label: '源区域', valueType: 'text' },
   { key: 'dstIp', label: '目的IP', valueType: 'ip' },
+  { key: 'port', label: '目的端口', valueType: 'port' },
+  { key: 'srcZone', label: '源区域', valueType: 'text' },
   { key: 'dstZone', label: '目的区域', valueType: 'text' },
-  { key: 'port', label: '端口', valueType: 'port' },
   { key: 'protocol', label: '协议', valueType: 'protocol' },
   { key: 'snatFromIp', label: '转换前源IP', valueType: 'ip' },
   { key: 'snatToIp', label: '转换后源IP', valueType: 'ip' },
@@ -250,6 +327,13 @@ const ADVANCED_FIELDS: AdvancedField[] = [
   { key: 'dnatFromPort', label: '转换前端口', valueType: 'port' },
   { key: 'dnatToPort', label: '转换后端口', valueType: 'port' },
   { key: 'priority', label: '优先级', valueType: 'number' },
+  { key: 'action', label: '动作', valueType: 'action' },
+  { key: 'optimizeType', label: '优化类型', valueType: 'text' },
+  { key: 'status', label: '状态', valueType: 'text' },
+  { key: 'scoreLevel', label: '评分等级', valueType: 'text' },
+  { key: 'policyId', label: '策略ID', valueType: 'text' },
+  { key: 'policyName', label: '策略名称', valueType: 'text' },
+  { key: 'archive', label: '档案', valueType: 'text' },
   { key: 'lines', label: '关联专线', valueType: 'text' },
   { key: 'owner', label: '负责人', valueType: 'text' },
   { key: 'applicant', label: '申请人', valueType: 'text' },
@@ -258,7 +342,6 @@ const ADVANCED_FIELDS: AdvancedField[] = [
   { key: 'remark', label: '备注', valueType: 'text' },
   { key: 'comment', label: '注释', valueType: 'text' },
   { key: 'ticket', label: '工单', valueType: 'text' },
-  { key: 'action', label: '动作', valueType: 'action' },
 ];
 
 // -------- 高级检索：命令式编辑器（/ 命令面板 + 状态机）--------
@@ -373,22 +456,6 @@ const matchModeOptions: {
     desc: '任一输入条件命中即算匹配（默认、最宽）。',
   },
 ];
-
-const rowsForFieldStats = computed(() => {
-  const ids = selectedDeviceIds.value;
-  if (ids?.length) return mockPolicies.filter((p) => ids.includes(p.deviceId));
-  return mockPolicies;
-});
-
-const normalFieldStats = computed(() => {
-  if (searchMode.value !== 'normal') return [] as { label: string; count: number; showCount?: boolean }[];
-  if (!normalHasAnyInput.value) return [];
-  return computeNormalFieldStats(rowsForFieldStats.value, {
-    target: normalSearchTarget.value,
-    segments: normalSegmentValues.value,
-    keyword: normalKeyword.value,
-  });
-});
 
 function escapeHtml(s: string): string {
   return s
@@ -977,27 +1044,26 @@ const searchParams = computed<SearchParams>(() => {
     ...base,
     normalSearchTarget: normalSearchTarget.value,
     normalSegmentValues: [...normalSegmentValues.value],
-    normalKeyword: normalKeyword.value.trim() || undefined,
     normalCompareOp:
       normalCompareOpEnabled.value && normalCompareOp.value ? normalCompareOp.value : undefined,
     normalQueryText: buildNormalQueryFingerprint() || undefined,
+    extraFilters: extraFiltersHasAny(appliedExtraFilters.value)
+      ? { ...appliedExtraFilters.value }
+      : undefined,
   };
 });
 
 function getSearchInputFromParams(p: Partial<SearchParams>): string {
   if (p?.searchMode === 'advanced' && p?.queryText) return p.queryText;
-  const structured = [
-    ...(p.normalSegmentValues ?? []).map((x) => (x ?? '').trim()).filter(Boolean),
-    (p.normalKeyword ?? '').trim(),
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .trim();
+  const structured = [...(p.normalSegmentValues ?? []).map((x) => (x ?? '').trim()).filter(Boolean)].join(' ').trim();
   if (structured) return structured;
   if (p?.normalQueryText) return p.normalQueryText;
   const arr = [p?.policyNameOrId, p?.action, p?.srcIp, p?.dstIp, p?.port].filter(Boolean);
   return arr.join(' ');
 }
+
+/** 列表上方：对当前结果二次过滤 */
+const listKeywordFilter = ref('');
 
 const doSearch = (opts?: { skipEmptyCheck?: boolean }) => {
   if (searchMode.value === 'advanced') {
@@ -1010,7 +1076,6 @@ const doSearch = (opts?: { skipEmptyCheck?: boolean }) => {
     ElMessage.warning('请输入检索条件');
     return;
   }
-  fieldDistFilterLabel.value = null;
   loading.value = true;
   currentPage.value = 1;
   setTimeout(() => {
@@ -1028,14 +1093,14 @@ const suppressAutoSearch = ref(false);
 const resetSearch = () => {
   suppressAutoSearch.value = true;
   searchInput.value = '';
-  normalSearchTarget.value = 'ip_port';
-  normalSegmentValues.value = ['', ''];
-  normalKeyword.value = '';
-  normalCompareOp.value = '';
-  anyMode.value = '';
+  normalSearchTarget.value = 'fixed_quad';
+  normalSegmentValues.value = ['', '', '', '', '', ''];
+  normalCompareOp.value = '=';
+  anyMode.value = 'exclude';
   matchMode.value = 'partial';
+  appliedExtraFilters.value = emptyExtraFilters();
+  listKeywordFilter.value = '';
   tagFilters.value = [];
-  fieldDistFilterLabel.value = null;
   appliedAdvancedQueryRef.value = null;
   resetAdvancedBuilder();
   setTimeout(() => {
@@ -1055,14 +1120,12 @@ const toggleToNormalMode = () => {
 };
 
 function switchSearchMode(mode: 'normal' | 'advanced') {
-  fieldDistFilterLabel.value = null;
   if (mode === 'advanced') toggleToAdvancedMode();
   else toggleToNormalMode();
 }
 
-/** 供模板中模式切换按钮使用，避免 v-if 分支内对 searchMode 类型收窄导致误判 */
-function isSearchMode(mode: 'normal' | 'advanced') {
-  return searchMode.value === mode;
+function toggleSearchModeIcon() {
+  switchSearchMode(searchMode.value === 'normal' ? 'advanced' : 'normal');
 }
 
 const onSearchKeydown = (e: Event) => {
@@ -1125,19 +1188,22 @@ const applyCommon = (item: CommonSearchItem) => {
     searchMode.value = 'normal';
   }
   if (searchMode.value === 'normal') {
-    if (p.normalSearchTarget) {
-      normalSearchTarget.value = p.normalSearchTarget;
-      const n = segmentCountForTarget(p.normalSearchTarget);
-      const segs = p.normalSegmentValues ?? [];
-      normalSegmentValues.value = Array.from({ length: n }, (_, i) => segs[i] ?? '');
-      normalKeyword.value = p.normalKeyword ?? '';
-      normalCompareOp.value = (p.normalCompareOp as NormalCompareOp) ?? '';
+    normalSearchTarget.value = 'fixed_quad';
+    const segs = p.normalSegmentValues ?? [];
+    normalSegmentValues.value = [segs[0] ?? '', segs[1] ?? '', segs[2] ?? '', segs[3] ?? '', segs[4] ?? '', segs[5] ?? ''];
+    normalCompareOp.value = (p.normalCompareOp as NormalCompareOp) || '=';
+    if (p.extraFilters && extraFiltersHasAny(p.extraFilters)) {
+      appliedExtraFilters.value = {
+        ...emptyExtraFilters(),
+        ...JSON.parse(JSON.stringify(p.extraFilters)),
+        srcZones: [...(p.extraFilters.srcZones ?? [])],
+        dstZones: [...(p.extraFilters.dstZones ?? [])],
+        srcObjects: [...(p.extraFilters.srcObjects ?? [])],
+        dstObjects: [...(p.extraFilters.dstObjects ?? [])],
+        serviceObjects: [...(p.extraFilters.serviceObjects ?? [])],
+      };
     } else {
-      const legacy = (p.normalQueryText ?? '').trim();
-      normalSearchTarget.value = 'ip_port';
-      normalSegmentValues.value = ['', ''];
-      normalKeyword.value = legacy;
-      normalCompareOp.value = '';
+      appliedExtraFilters.value = emptyExtraFilters();
     }
     searchInput.value = buildNormalQueryFingerprint();
   } else {
@@ -1151,11 +1217,15 @@ const applyCommon = (item: CommonSearchItem) => {
 };
 
 // ---------- 标签统计（可折叠） ----------
-const tagStatsCollapsed = ref(true);
 const tagStats = ref(mockTagStats);
-const toggleTagStats = () => {
-  tagStatsCollapsed.value = !tagStatsCollapsed.value;
-};
+const activeStatTab = ref<'lifecycle' | 'quality' | 'risk' | 'business' | 'policyGroup'>('quality');
+const statTabs = [
+  { key: 'quality' as const, label: '策略质量' },
+  { key: 'lifecycle' as const, label: '状态/属性' },
+  { key: 'risk' as const, label: '风险与合规' },
+  { key: 'business' as const, label: '业务标签' },
+  { key: 'policyGroup' as const, label: '策略组' },
+];
 function refreshTagStats() {
   doSearch({ skipEmptyCheck: true });
 }
@@ -1181,16 +1251,15 @@ const LIFECYCLE_LABELS: Record<string, string> = {
   dnatPolicy: 'DNAT策略',
 };
 const QUALITY_LABELS: Record<string, string> = {
-  redundant: '冗余',
-  conflict: '冲突',
+  redundant: '冗余策略',
+  conflict: '冲突策略',
   hidden: '隐藏拒绝',
-  duplicate: '重复',
+  duplicate: '重复策略',
   emptyZone: '空区域',
   emptyObject: '空对象',
   mergeable: '可合并策略',
-  lowHit: '低命中',
   noRoute: '无路由',
-  lowScore: '低评分',
+  lowScore: '评分高风险',
 };
 const RISK_LABELS: Record<string, string> = {
   matrixViolation: '矩阵访问违规',
@@ -1209,9 +1278,8 @@ const OPTIMIZE_LABELS: Record<string, string> = {
   emptyZone: '空区域',
   emptyObject: '空对象',
   mergeable: '可合并策略',
-  lowHit: '低命中',
   noRoute: '无路由',
-  lowScore: '低评分',
+  lowScore: '评分高风险',
   invalid: '无效',
   zombie: '僵尸策略',
 };
@@ -1219,9 +1287,37 @@ const OPTIMIZE_LABELS: Record<string, string> = {
 const LIFECYCLE_TOOLTIP =
   '已过期：引用时间对象已过有效期\n已停用：策略状态为已停用\n5天内到期：还有5天即将过期的策略\n30天内到期：还有30天即将过期的策略\n档案缺失：档案信息为空的策略\nSNAT策略：做了源地址转换的策略\nDNAT策略：做了目的地址转换或目的端口转换的策略';
 const QUALITY_TOOLTIP =
-  '重复策略：源域、目的域、源IP、目的IP、服务、动作完全相同的策略\n冗余策略：区域和动作完全相同，且A的条件集合完全包含B，B冗余\n隐藏策略：区域相同、动作相反、且A的条件集合完全包含B，B隐藏\n冲突策略：区域相同、动作相反、条件有交集但不包含\n空对象策略：策略引用的地址/服务/时间组内容为空\n空区域：源区域或目的区域为空的策略\n可合并策略：源/目的区域相同且源IP、目的IP、服务中仅1项不同，其它2项完全相同\n低命中：命中统计周期内命中率低于低等级阈值\n无路由：策略目的IP不在设备接口路由表的目标网络范围内\n低评分：综合评分小于等于低评分阈值的策略';
-const RISK_TOOLTIP = '矩阵访问违规：不符合合规矩阵访问规则的策略\n高危端口违规：含高危端口的策略\n含any策略：策略源/目的/服务任意包含any\n宽泛策略：IP数量或端口数量>阈值数量的\n日志未启用：未启用日志的策略\n备注为空：无备注信息的策略';
+  '重复策略：源域、目的域、源IP、目的IP、服务、动作完全相同的策略\n冗余策略：区域和动作完全相同，且A的条件集合完全包含B，B冗余\n隐藏策略：区域相同、动作相反、且A的条件集合完全包含B，B隐藏\n冲突策略：区域相同、动作相反、条件有交集但不包含\n空对象策略：策略引用的地址/服务/时间组内容为空\n空区域：源区域或目的区域为空的策略\n可合并策略：源/目的区域相同且源IP、目的IP、服务中仅1项不同，其它2项完全相同\n无路由：策略目的IP不在设备接口路由表的目标网络范围内\n评分高风险：最终等级回显为高风险的策略';
+const RISK_TOOLTIP = '矩阵访问违规：不符合合规矩阵访问规则的策略\n高危端口：含高危端口的策略\n含any：策略源/目的/服务任意包含any\n宽泛：IP数量或端口数量超过合理阈值的策略\n日志未启用：未启用日志的策略\n备注为空：无备注信息的策略';
 const BUSINESS_TOOLTIP = '用户自定义标签';
+
+const BUSINESS_MAX_VISIBLE = 6;
+const POLICY_GROUP_MAX_VISIBLE = 6;
+
+/** 策略组标签：从 PolicyRow.policyGroupTitle 提取去重 */
+const policyGroupEntries = computed(() => {
+  const counts: Record<string, number> = {};
+  for (const p of tableData.value) {
+    const title = p.policyGroupTitle?.trim();
+    if (title) {
+      counts[title] = (counts[title] || 0) + 1;
+    }
+  }
+  return Object.entries(counts).map(([label, count]) => ({ label, count }));
+});
+const policyGroupMoreVisible = ref(false);
+
+const POLICY_GROUP_TOOLTIP = '从配置获取的策略组标签信息';
+const activeStatTooltip = computed(() => {
+  const map: Record<string, string> = {
+    lifecycle: LIFECYCLE_TOOLTIP,
+    quality: QUALITY_TOOLTIP,
+    risk: RISK_TOOLTIP,
+    business: BUSINESS_TOOLTIP,
+    policyGroup: POLICY_GROUP_TOOLTIP,
+  };
+  return map[activeStatTab.value] || '';
+});
 
 const visibleLifecycleEntries = computed(() =>
   Object.entries(tagStats.value.lifecycle)
@@ -1242,9 +1338,6 @@ const visibleBusinessEntries = computed(() =>
   Object.entries(tagStats.value.business)
     .filter(([k]) => businessVisibleKeys.value.includes(k))
     .map(([k, v]) => ({ key: k, label: k, count: v }))
-);
-const allBusinessEntries = computed(() =>
-  Object.entries(tagStats.value.business).map(([k, v]) => ({ key: k, label: k, count: v }))
 );
 const businessMoreVisible = ref(false);
 const addBusinessVisible = ref(false);
@@ -1287,21 +1380,7 @@ function saveEditBusiness() {
   tagFilters.value = tagFilters.value.map((f) => (f.category === 'business' && f.label === from ? { ...f, label: to, key: to } : f));
   editBusinessVisible.value = false;
 }
-function deleteBusiness(name: string) {
-  ElMessageBox.confirm('是否删除该业务标签？', '提示', {
-    confirmButtonText: '确定',
-    cancelButtonText: '取消',
-    type: 'warning',
-  })
-    .then(() => {
-      delete tagStats.value.business[name];
-      businessVisibleKeys.value = businessVisibleKeys.value.filter((k) => k !== name);
-      tagFilters.value = tagFilters.value.filter((f) => !(f.category === 'business' && f.label === name));
-    })
-    .catch(() => {});
-}
-
-const toggleTagFilter = (category: 'lifecycle' | 'quality' | 'risk' | 'business', key: string, _label: string) => {
+const toggleTagFilter = (category: 'lifecycle' | 'quality' | 'risk' | 'business' | 'policyGroup', key: string, _label: string) => {
   const item: TagFilterItem = { category, key, label: _label || key };
   const idx = tagFilters.value.findIndex((f) => f.category === category && f.key === key);
   if (idx >= 0) tagFilters.value = tagFilters.value.filter((_, i) => i !== idx);
@@ -1315,59 +1394,33 @@ const isTagSelected = (category: string, key: string) =>
 // ---------- 列表与分页 ----------
 const loading = ref(false);
 const tableData = ref<PolicyRow[]>([]);
-/** 条件分布：点击标签后仅保留该字段命中当前检索词的行 */
-const fieldDistFilterLabel = ref<string | null>(null);
 
-const normalFieldDistFilterQuery = computed(() => {
-  if (searchMode.value !== 'normal' || !normalHasAnyInput.value) return '';
-  const mode = resolveNormalFieldDistributionMode(
-    normalSearchTarget.value,
-    normalSegmentValues.value,
-    normalKeyword.value
-  );
-  const ipFrom = (s: string | undefined) => {
-    const t = (s ?? '').trim();
-    const m = t.match(/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/);
-    return (m?.[0] ?? t).trim();
-  };
-  if (mode === 'generic-ip') return ipFrom(normalSegmentValues.value[0]);
-  if (mode === 'src-only') return ipFrom(normalSegmentValues.value[0]);
-  if (mode === 'dst-only') {
-    const seg =
-      normalSearchTarget.value === 'dstip_dstport'
-        ? normalSegmentValues.value[0]
-        : normalSegmentValues.value[1];
-    return ipFrom(seg);
-  }
-  return buildNormalQueryFingerprint();
-});
+function rowMatchesListKeyword(row: PolicyRow, kw: string): boolean {
+  const q = kw.trim();
+  if (!q) return true;
+  const tokens = tokenizeQuery(q);
+  if (!tokens.length) return true;
+  const blob = [
+    row.name,
+    row.id,
+    row.deviceName,
+    row.srcZone,
+    row.dstZone,
+    ...(row.srcIp ?? []),
+    ...(row.dstIp ?? []),
+    ...(row.service ?? []),
+    row.archive ?? '',
+    row.remark ?? '',
+    String(row.priority),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return tokens.every((t) => blob.includes(String(t).toLowerCase()));
+}
 
 /** 有检索/条件可清空时显示重置按钮 */
-const showResetSearchIcon = computed(() => {
-  if (searchMode.value === 'normal') {
-    if (normalHasAnyInput.value) return true;
-    if (anyMode.value === 'include' || anyMode.value === 'exclude') return true;
-    if (matchMode.value !== 'partial') return true;
-    if (fieldDistFilterLabel.value) return true;
-    return false;
-  }
-  const expr = (appliedAdvancedQueryRef.value ?? advancedExpressionText.value ?? '').trim();
-  if (expr) return true;
-  if (advTokens.value.length > 0) return true;
-  if (advInput.value.trim()) return true;
-  if (advCurrentField.value || advCurrentOperator.value || advCurrentValues.value.length > 0) return true;
-  return false;
-});
-
-watch(
-  () => [normalKeyword.value, normalSegmentValues.value],
-  () => {
-    fieldDistFilterLabel.value = null;
-  },
-  { deep: true }
-);
 watch(searchInput, () => {
-  if (searchMode.value === 'advanced') fieldDistFilterLabel.value = null;
+  /* 高级表达式回显 */
 });
 const policyTableContainerRef = ref<HTMLElement | null>(null);
 const tableMaxHeight = ref<number | string>(400);
@@ -1389,15 +1442,6 @@ onUnmounted(() => {
 const total = ref(0);
 const pageSize = ref(10);
 const currentPage = ref(1);
-
-function toggleFieldDistFilter(label: string) {
-  if (fieldDistFilterLabel.value === label) {
-    fieldDistFilterLabel.value = null;
-  } else {
-    fieldDistFilterLabel.value = label;
-    currentPage.value = 1;
-  }
-}
 
 function createEmptyRow(): PolicyRow {
   return {
@@ -1428,19 +1472,20 @@ function createEmptyRow(): PolicyRow {
     qualityFlags: [],
     containsAny: false,
     score: 0,
-    lowScoreFlag: false,
-    scoreLevel: 'healthy',
+    scoreLevel: 'excellent',
+    scoreLevelLabel: '无风险',
     scoreMatchedTypes: [],
+    scoreReportItems: [],
   };
 }
 
 const tableDataForPagination = computed(() => {
-  const base = tableData.value.filter((r) => r.id);
-  if (!fieldDistFilterLabel.value || searchMode.value !== 'normal' || !normalHasAnyInput.value) {
-    return base;
+  let base = tableData.value.filter((r) => r.id);
+  const kw = listKeywordFilter.value.trim();
+  if (kw) {
+    base = base.filter((r) => rowMatchesListKeyword(r, kw));
   }
-  const q = normalFieldDistFilterQuery.value.trim();
-  return base.filter((r) => policyRowMatchesFieldLabel(r, fieldDistFilterLabel.value!, q));
+  return base;
 });
 
 const displayTotal = computed(() => tableDataForPagination.value.length);
@@ -1470,10 +1515,9 @@ function onSizeChange(size: number) {
   currentPage.value = 1;
 }
 
-// 操作栏：仅保留详情、回收
+// 操作列：详情
 const OPERATIONS = [
   { key: 'detail', label: '详情', handler: (row?: PolicyRow) => { if (row?.id) { rowDetailData.value = row; rowDetailVisible.value = true; } } },
-  { key: 'recycle', label: '回收', handler: () => { window.location.href = '/work-order'; } },
 ];
 const visibleOps = computed(() => OPERATIONS);
 
@@ -1481,6 +1525,15 @@ const visibleOps = computed(() => OPERATIONS);
 const rowDetailVisible = ref(false);
 const rowDetailData = ref<PolicyRow | null>(null);
 const optimizeVisible = ref(false);
+const configCompareVisible = ref(false);
+const configCompareRows = ref<PolicyRow[]>([]);
+const configImportVisible = ref(false);
+const configDownloadVisible = ref(false);
+const configDownloadDevices = ref<string[]>([]);
+const configImportDeviceIds = ref<string[]>([]);
+const configImportFiles = ref<File[]>([]);
+const scoreReportVisible = ref(false);
+const scoreReportRow = ref<PolicyRow | null>(null);
 
 // 策略明细弹窗
 const detailMaximized = ref(false);
@@ -1557,6 +1610,12 @@ function gotoNatPolicy(name?: string) {
 }
 function gotoTagManage() {
   window.location.href = '/tag-manage'; // 占位，内容待补充
+}
+function gotoWorkOrder() {
+  window.location.href = '/work-order';
+}
+function gotoWorkOrderDirect() {
+  window.location.href = '/work-order/direct';
 }
 
 // 策略明细-源数据（配置文件格式，多行）
@@ -1643,9 +1702,63 @@ function cloneFieldsForKey(key: string): ColumnFieldDef[] | undefined {
 }
 
 function getPolicyScoreTagType(row: PolicyRow): 'danger' | 'warning' | 'success' {
-  if (row.scoreLevel === 'low') return 'danger';
-  if (row.scoreLevel === 'attention') return 'warning';
+  if (row.scoreLevel === 'veryBad' || row.scoreLevel === 'bad') return 'danger';
+  if (row.scoreLevel === 'normal') return 'warning';
   return 'success';
+}
+
+function formatPolicyScoreTag(row: PolicyRow): string {
+  const label = row.scoreLevelLabel ?? getScoreLevelMeta(row.scoreLevel).label;
+  const score = row.score ?? getScoreLevelMeta(row.scoreLevel).score;
+  return `${label} ${score}分`;
+}
+
+function formatScoreReportTag(row: PolicyRow): string {
+  const label = row.scoreLevelLabel ?? getScoreLevelMeta(row.scoreLevel).label;
+  const score = row.score ?? getScoreLevelMeta(row.scoreLevel).score;
+  return `综合评分 ${label} ${score}分`;
+}
+
+const scoreReportItems = computed(() => scoreReportRow.value?.scoreReportItems ?? []);
+const scoreReportDisplayItems = computed(() =>
+  scoreReportItems.value.filter((item) => !HIDDEN_SCORE_TYPE_KEYS.has(item.typeKey))
+);
+const scoreReportLevelMeta = computed(() => getScoreLevelMeta(scoreReportRow.value?.scoreLevel));
+
+function openScoreReport(row: PolicyRow) {
+  scoreReportRow.value = row;
+  scoreReportVisible.value = true;
+}
+
+function downloadScoreReport() {
+  const row = scoreReportRow.value;
+  if (!row) return;
+  const title = `${row.name} (${row.id})`;
+  const header = [
+    `策略：${title}`,
+    `等级：${row.scoreLevelLabel ?? scoreReportLevelMeta.value.label}`,
+    `分数：${row.score ?? scoreReportLevelMeta.value.score}`,
+  ];
+  const body = scoreReportDisplayItems.value.length
+    ? scoreReportDisplayItems.value.map((item, index) => [
+        `${index + 1}. ${item.typeLabel}`,
+        `说明：${item.description}`,
+        `建议：${item.suggestion}`,
+      ].join('\n')).join('\n\n')
+    : '当前策略未命中已定义问题项，或仅命中暂未纳入分级的类型，当前按无风险处理。';
+  const blob = new Blob([[...header, '', body].join('\n')], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${row.id}-评分报告.txt`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function openOptimizeFromScoreReport(item?: SecurityPolicyScoreReportItem) {
+  if (!scoreReportRow.value) return;
+  scoreReportVisible.value = false;
+  openOptimizeDialog(scoreReportRow.value, item?.typeLabel);
 }
 
 const defaultColumnDefs: ColumnDef[] = [
@@ -1977,9 +2090,16 @@ function natRulesTooltip(rules: NatRule[] | undefined): string {
   return rules?.map((r) => `${r.fromIp}转${r.toIp}:${r.ruleName}${r.valid ? '有效' : '无效'}`).join('\n') || '';
 }
 function optimizeTagsDisplay(row: PolicyRow): string[] {
-  const risk = (row.riskFlags || []).map((k) => OPTIMIZE_LABELS[k] ?? RISK_LABELS[k] ?? k);
-  const quality = (row.qualityFlags || []).map((k) => OPTIMIZE_LABELS[k] ?? QUALITY_LABELS[k] ?? k);
-  return [...risk, ...quality];
+  const lifecycle = (row.lifecycleFlags || [])
+    .filter((k) => !HIDDEN_SCORE_TYPE_KEYS.has(k as SecurityPolicyScoreTypeKey))
+    .map((k) => LIFECYCLE_LABELS[k] ?? k);
+  const risk = (row.riskFlags || [])
+    .filter((k) => !HIDDEN_SCORE_TYPE_KEYS.has(k as SecurityPolicyScoreTypeKey))
+    .map((k) => OPTIMIZE_LABELS[k] ?? RISK_LABELS[k] ?? k);
+  const quality = (row.qualityFlags || [])
+    .filter((k) => !HIDDEN_SCORE_TYPE_KEYS.has(k as SecurityPolicyScoreTypeKey))
+    .map((k) => OPTIMIZE_LABELS[k] ?? QUALITY_LABELS[k] ?? k);
+  return [...lifecycle, ...risk, ...quality];
 }
 const optimizeDialogRow = ref<PolicyRow | null>(null);
 const optimizeMaximized = ref(true);
@@ -2008,7 +2128,12 @@ const OPTIMIZE_ACTION_MATRIX: Record<string, { actions: string[]; suggestion: st
   已停用: { actions: ['启用', '删除'], suggestion: '恢复业务可启用；无业务可删除。' },
   已过期: { actions: ['删除'], suggestion: '无持续需求建议删除。' },
   冗余策略: { actions: ['加白', '删除'], suggestion: '由上位策略覆盖，建议清理。' },
+  冗余: { actions: ['加白', '删除'], suggestion: '由上位策略覆盖，建议清理。' },
   冲突策略: {
+    actions: ['加白', '删除'],
+    suggestion: '明确业务意图后拆解为无重叠条件集合，或调整顺序并固化。',
+  },
+  冲突: {
     actions: ['加白', '删除'],
     suggestion: '明确业务意图后拆解为无重叠条件集合，或调整顺序并固化。',
   },
@@ -2016,19 +2141,34 @@ const OPTIMIZE_ACTION_MATRIX: Record<string, { actions: string[]; suggestion: st
     actions: ['移动', '加白', '删除'],
     suggestion: '被上位策略隐藏，建议移动顺序或拆分上位策略。',
   },
+  隐藏: {
+    actions: ['移动', '加白', '删除'],
+    suggestion: '被上位策略隐藏，建议移动顺序或拆分上位策略。',
+  },
   重复策略: { actions: ['加白', '删除'], suggestion: '保留一条主策略，其余清理。' },
+  重复: { actions: ['加白', '删除'], suggestion: '保留一条主策略，其余清理。' },
   空区域: { actions: ['加白', '删除'], suggestion: '补齐区域或清理无效策略。' },
   空对象: { actions: ['加白', '删除'], suggestion: '补齐对象成员或清理无效策略。' },
   可合并策略: { actions: ['合并', '加白', '删除'], suggestion: '合并同类规则减少维护成本。' },
+  可合并: { actions: ['合并', '加白', '删除'], suggestion: '合并同类规则减少维护成本。' },
+  无路由: { actions: ['加白', '删除'], suggestion: '目的地址无有效路由，建议补齐路由或删除策略。' },
   低命中: { actions: ['收敛', '加白', '删除'], suggestion: '收敛条件或下线低价值策略。' },
+  评分高风险: { actions: ['加白', '删除'], suggestion: '建议按风险评估后加白保留或直接删除。' },
+  高风险: { actions: ['加白', '删除'], suggestion: '建议按风险评估后加白保留或直接删除。' },
   含any策略: { actions: ['收敛', '加白', '删除'], suggestion: '收敛为最小必要范围。' },
+  含any: { actions: ['收敛', '加白', '删除'], suggestion: '收敛为最小必要范围。' },
   备注为空: { actions: ['备注', '加白', '删除'], suggestion: '补充备注满足审计追溯。' },
   日志未启用: { actions: ['启用日志', '加白', '删除'], suggestion: '建议启用日志便于审计。' },
   矩阵访问违规: { actions: ['加白', '删除'], suggestion: '按访问矩阵整改或下线。' },
   高危端口违规: { actions: ['加白', '删除'], suggestion: '评估后替代或加固后保留。' },
+  高危端口: { actions: ['加白', '删除'], suggestion: '评估后替代或加固后保留。' },
   宽泛策略: { actions: ['收敛', '加白', '删除'], suggestion: '缩小源/目的/服务范围。' },
-  低评分: { actions: ['加白', '删除'], suggestion: '综合评分较低，建议结合命中问题优先治理或清理。' },
+  宽泛: { actions: ['收敛', '加白', '删除'], suggestion: '缩小源/目的/服务范围。' },
 };
+
+const SCORE_TYPE_KEY_BY_LABEL = Object.fromEntries(
+  Object.entries(SECURITY_POLICY_SCORE_TYPE_META).map(([key, meta]) => [meta.label, key])
+) as Record<string, keyof typeof SECURITY_POLICY_SCORE_TYPE_META>;
 
 const optimizeCurrentTypes = computed(() => {
   const row = optimizeDialogRow.value;
@@ -2044,17 +2184,12 @@ const optimizeActionOptions = computed(() => {
 const optimizeSuggestion = computed(() => {
   const typ = optimizeSelectedType.value;
   if (!typ) return '请选择命中优化类型。';
-  if (typ === '隐藏拒绝') {
+  if (typ === '隐藏' || typ === '隐藏拒绝') {
     return '隐藏策略 B 建议：B 被 A 完全隐藏，无法命中，建议调整顺序将 B 移到 A 之前，或拆分 A。';
   }
-  if (typ === '低评分') {
-    const row = optimizeDialogRow.value;
-    const score = row?.score ?? '-';
-    const matchedLabels = (row?.scoreMatchedTypes ?? []).map(
-      (key) => QUALITY_LABELS[key] ?? RISK_LABELS[key] ?? LIFECYCLE_LABELS[key] ?? key
-    );
-    const matchedText = matchedLabels.length ? `命中项：${matchedLabels.join('、')}。` : '';
-      return `当前策略综合评分 ${score} 分，已触发低分点。${matchedText}建议优先加白观察或直接删除。`;
+  const scoreTypeKey = SCORE_TYPE_KEY_BY_LABEL[typ];
+  if (scoreTypeKey) {
+    return SECURITY_POLICY_SCORE_TYPE_META[scoreTypeKey].suggestion;
   }
   return OPTIMIZE_ACTION_MATRIX[typ]?.suggestion ?? '建议后续结合业务上下文补充。';
 });
@@ -2063,11 +2198,52 @@ function rowOptimizeLabels(row: PolicyRow): string[] {
   return optimizeTagsDisplay(row);
 }
 
+const OPTIMIZE_TYPES_WITH_COMPARE = new Set([
+  '可合并策略',
+  '可合并',
+  '冗余策略',
+  '冗余',
+  '冲突策略',
+  '冲突',
+  '隐藏拒绝',
+  '隐藏',
+  '重复策略',
+  '重复',
+]);
+
+const OPTIMIZE_TYPES_WITHOUT_COMPARE = new Set([
+  '已停用',
+  '已过期',
+  '低命中',
+  '评分高风险',
+  '高风险',
+  '无路由',
+  '含any策略',
+  '含any',
+  '空区域',
+  '空对象',
+  '备注为空',
+  '日志未启用',
+  '矩阵访问违规',
+  '高危端口违规',
+  '高危端口',
+  '宽泛策略',
+  '宽泛',
+]);
+
+const optimizeTypeSupportsCompare = computed(() => {
+  const typ = optimizeSelectedType.value;
+  if (!typ) return false;
+  if (OPTIMIZE_TYPES_WITH_COMPARE.has(typ)) return true;
+  if (OPTIMIZE_TYPES_WITHOUT_COMPARE.has(typ)) return false;
+  return false;
+});
+
 const optimizeRelatedRows = computed(() => {
   const base = optimizeDialogRow.value;
   const typ = optimizeSelectedType.value;
   if (!base || !typ) return [] as PolicyRow[];
-  if (typ === '低评分') return [] as PolicyRow[];
+  if (!optimizeTypeSupportsCompare.value) return [] as PolicyRow[];
   const source = tableData.value.filter((x) => x.id && x.id !== base.id);
   return source
     .filter((x) => rowOptimizeLabels(x).includes(typ))
@@ -2206,7 +2382,7 @@ function onToggleDeleteRefs() {
 
 function confirmConverge() {
   optimizeGeneratedCommand.value = buildOptimizeCommand('收敛');
-  optimizeConfigSummary.value = `采集时间范围：${optimizeConvergeForm.value.range}；服务访问top：${optimizeConvergeForm.value.serviceTop}；收敛方式：${optimizeConvergeForm.value.strategy}；合并方式：${optimizeConvergeForm.value.mergeMode}；子网掩码：${optimizeConvergeForm.value.mask}`;
+  optimizeConfigSummary.value = '';
 }
 
 function confirmRemark() {
@@ -2301,19 +2477,80 @@ function showOriginalConfig(row: PolicyRow | null, titlePrefix: string) {
   optimizeOriginalConfigVisible.value = true;
 }
 
-function openConfigCompare() {
-  ElMessage.info('配置对比插件打开（占位）');
+function downloadOptimizeOriginalConfig() {
+  const content = optimizeOriginalConfigContent.value.trim();
+  if (!content) {
+    ElMessage.warning('当前无可下载的原始配置');
+    return;
+  }
+  const safeTitle = (optimizeOriginalConfigTitle.value || '原始配置').replace(/[\\/:*?"<>|]/g, '-');
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${safeTitle}.txt`;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
-function openOptimizeDialog(row: PolicyRow) {
+const allDeviceOptions = computed(() => {
+  const devs: Array<{ value: string; label: string }> = [];
+  for (const p of mockPolicies) {
+    if (p.deviceId && p.deviceName && !devs.some((d) => d.value === p.deviceId)) {
+      devs.push({ value: p.deviceId, label: `${p.deviceName}${p.deviceIp ? ` (${p.deviceIp})` : ''}` });
+    }
+  }
+  return devs;
+});
+
+function buildConfigCommandText(row: PolicyRow): string {
+  return `rule permit${row.action === 'allow' ? '' : ' deny'} tcp source ${(row.srcZone || 'any')} ${(row.srcIp && row.srcIp[0]) || 'any'} destination ${(row.dstZone || 'any')} ${(row.dstIp && row.dstIp[0]) || 'any'} service ${(row.service && row.service[0]) || 'any'}`;
+}
+
+function openConfigCompare() {
+  if (selectedRows.value.length !== 2) return;
+  configCompareRows.value = [...selectedRows.value];
+  configCompareVisible.value = true;
+}
+
+function openConfigDownload() {
+  configDownloadDevices.value = [...selectedDeviceIds.value];
+  configDownloadVisible.value = true;
+}
+
+function onConfigFileChange(file: any) {
+  if (file?.raw) {
+    configImportFiles.value = [...configImportFiles.value, file.raw];
+  }
+}
+
+function confirmConfigImport() {
+  ElMessage.info(`配置导入已提交（占位）：${configImportDeviceIds.value.length} 个防火墙，${configImportFiles.value.length} 个文件`);
+  configImportVisible.value = false;
+}
+
+function confirmConfigDownload() {
+  if (!configDownloadDevices.value.length) {
+    ElMessage.warning('请至少选择一个防火墙');
+    return;
+  }
+  ElMessage.info(`配置下载已触发（占位）：${configDownloadDevices.value.length} 个防火墙`);
+  configDownloadVisible.value = false;
+}
+
+function openOptimizeDialog(row: PolicyRow, preferredType?: string) {
   optimizeDialogRow.value = row;
   optimizeMaximized.value = true;
-  optimizeSelectedType.value = optimizeTagsDisplay(row)[0] ?? '';
+  const currentTypes = optimizeTagsDisplay(row);
+  optimizeSelectedType.value = preferredType && currentTypes.includes(preferredType)
+    ? preferredType
+    : currentTypes[0] ?? '';
   chooseDefaultAction();
   resetOptimizeLowerPanel();
   optimizeGeneratedCommand.value = optimizeShowCommandArea.value
     ? buildOptimizeCommand(optimizeSelectedAction.value)
     : '';
+  // 必须在最后设置 optimizeVisible，确保之前的初始化已完成
   optimizeVisible.value = true;
 }
 // 档案格式：业务标签(逗号)｜业务员系统｜用途｜申请人｜负责人｜工单号｜执行人/日期。专线来自 row.lines 不存档案。
@@ -2352,11 +2589,13 @@ function formatArchiveDisplay(row: PolicyRow) {
   const core = [parsed.business, parsed.purpose, parsed.applicant, parsed.owner, parsed.ticket, parsed.executorDate].filter(Boolean).join('｜');
   const linesStr = (row.lines || []).join('，');
   const remarkStr = (row.remark || '').trim();
+  const groupStr = row.policyGroupTitle || '';
   const parts: string[] = [];
   if (tagsStr) parts.push(tagsStr);
   if (core) parts.push(core);
   if (linesStr) parts.push(linesStr);
   if (remarkStr) parts.push(`备注：${remarkStr}`);
+  if (groupStr) parts.push(`策略组：${groupStr}`);
   return parts.join(' | ') || '';
 }
 
@@ -2531,6 +2770,17 @@ function saveArchiveEditBatch() {
 const tagEditVisible = ref(false);
 const expireExportVisible = ref(false);
 
+const closePolicyVisible = ref(false);
+
+function openClosePolicyDialog() {
+  closePolicyVisible.value = true;
+}
+
+function confirmClosePolicy() {
+  ElMessage.info(`关闭策略提交（占位）：${selectedRows.value.length} 条策略`);
+  closePolicyVisible.value = false;
+}
+
 const tagEditPolicies = ref<PolicyRow[]>([]);
 const tagEditPolicyIds = ref<string[]>([]);
 const tagEditTagIds = ref<string[]>([]);
@@ -2616,34 +2866,44 @@ doSearch({ skipEmptyCheck: true });
           <div v-if="searchMode === 'normal'" class="search-normal-wrap">
             <div class="search-row search-row--engine">
               <div class="search-input search-input--engine search-input--segmented">
-                <div class="search-mode-tabs-wrap search-mode-tabs-wrap--in-input">
-                  <div class="search-mode-tabs" role="tablist">
-                    <button
-                      type="button"
-                      class="search-mode-tab"
-                      :class="{ 'is-active': isSearchMode('normal') }"
-                      role="tab"
-                      :aria-selected="isSearchMode('normal')"
-                      @click="switchSearchMode('normal')"
+                <div class="search-mode-icon-inline">
+                  <ElTooltip placement="bottom" effect="light" raw-content>
+                    <template #content>
+                      <div>
+                        当前为普通检索，支持 IP 段、端口段检索。<br />
+                        点击图标切换高级检索。
+                      </div>
+                    </template>
+                    <ElButton
+                      type="default"
+                      circle
+                      size="small"
+                      class="search-mode-toggle-btn"
+                      aria-label="切换普通/高级检索"
+                      @click="toggleSearchModeIcon"
                     >
-                      普通检索
-                    </button>
-                    <button
-                      type="button"
-                      class="search-mode-tab"
-                      :class="{ 'is-active': isSearchMode('advanced') }"
-                      role="tab"
-                      :aria-selected="isSearchMode('advanced')"
-                      @click="switchSearchMode('advanced')"
-                    >
-                      高级检索
-                    </button>
-                  </div>
+                      <ElIcon><Operation /></ElIcon>
+                    </ElButton>
+                  </ElTooltip>
                 </div>
                 <div class="segmented-search-body">
                   <template v-for="(def, idx) in normalSegmentFieldDefs" :key="def.key + '-' + idx">
                     <span class="segmented-search__label">{{ def.label }}</span>
+                    <ElSelect
+                      v-if="def.options?.length"
+                      v-model="normalSegmentValues[idx]"
+                      class="segmented-search__select"
+                      :placeholder="def.placeholder"
+                    >
+                      <ElOption
+                        v-for="option in def.options"
+                        :key="option.value"
+                        :label="option.label"
+                        :value="option.value"
+                      />
+                    </ElSelect>
                     <input
+                      v-else
                       v-model="normalSegmentValues[idx]"
                       type="text"
                       class="segmented-search__input"
@@ -2652,18 +2912,9 @@ doSearch({ skipEmptyCheck: true });
                       @keydown="onSearchKeydown"
                     />
                   </template>
-                  <span class="segmented-search__label">关键字</span>
-                  <input
-                    v-model="normalKeyword"
-                    type="text"
-                    class="segmented-search__input segmented-search__input--keyword"
-                    placeholder="全局补充，多词可用逗号或空格分隔"
-                    aria-label="关键字"
-                    @keydown="onSearchKeydown"
-                  />
                 </div>
                 <div class="segmented-search__suffix search-suffix search-suffix--compact">
-                  <ElTooltip v-if="showResetSearchIcon" content="清空条件">
+                  <ElTooltip content="清空条件">
                     <span class="search-reset-btn" role="button" tabindex="0" @click="resetSearch">
                       <ElIcon class="search-reset-btn__icon"><Close /></ElIcon>
                     </span>
@@ -2683,183 +2934,100 @@ doSearch({ skipEmptyCheck: true });
                   </span>
                 </div>
               </div>
-              <ElPopover
-                v-model:visible="moreSearchPopoverVisible"
-                placement="bottom-end"
-                :width="420"
-                trigger="click"
-                popper-class="more-search-popover-wrap"
+              <button
+                v-show="false"
+                type="button"
+                class="more-search-link more-search-link--icon-only"
+                aria-label="更多检索条件"
+                title="更多检索条件"
+                @click="openMoreSearchDialog"
               >
-                <template #reference>
-                  <button
-                    type="button"
-                    class="more-search-link more-search-link--icon-only"
-                    aria-label="更多检索条件"
-                    title="更多检索条件"
+                <ElIcon class="more-search-link__icon"><MoreFilled /></ElIcon>
+              </button>
+            </div>
+            <div v-if="searchMode === 'normal'" class="search-meta-row search-meta-row--tiled">
+              <div class="filter-group">
+                <span class="filter-group-label">
+                  IP比较
+                  <ElTooltip placement="top" :show-after="200">
+                    <template #content>
+                      <div class="match-mode-tooltip">
+                        <div>IP=：匹配完全相同的IP地址</div>
+                        <div>IP≥：匹配大于或等于该值的IP</div>
+                        <div>IP≤：匹配小于或等于该值的IP</div>
+                        <div>IP>：匹配大于该值的IP</div>
+                        <div>IP<：匹配小于该值的IP</div>
+                        <div style="margin-top:4px;color:var(--el-color-warning);font-size:11px;">非=条件下仅支持单IP输入，不支持IP段、掩码、多值</div>
+                      </div>
+                    </template>
+                    <ElIcon class="filter-group-tip"><InfoFilled /></ElIcon>
+                  </ElTooltip>
+                </span>
+                <div class="filter-group-options">
+                  <span
+                    v-for="o in IP_COMPARE_OPTIONS"
+                    :key="o.value"
+                    class="filter-option"
+                    :class="{ 'is-active': normalCompareOp === o.value }"
+                    @click="normalCompareOp = o.value"
                   >
-                    <ElIcon class="more-search-link__icon"><MoreFilled /></ElIcon>
-                  </button>
-                </template>
-                <div class="more-search-popover">
-                  <div class="more-search-popover__row">
-                    <span class="more-search-popover__label more-search-popover__label--with-tip">
-                      匹配方式
-                      <ElTooltip
-                        effect="light"
-                        placement="top"
-                        popper-class="match-mode-tooltip-popper"
-                      >
-                        <template #content>
-                          <div class="match-mode-tip match-mode-tip--summary">
-                            <p v-for="m in matchModeOptions" :key="m.value" class="match-mode-tip--summary-line">
-                              <span class="match-mode-tip__category">{{ m.label }}</span>：{{ m.desc }}
-                            </p>
-                          </div>
-                        </template>
-                        <ElIcon
-                          class="more-search-popover__tip-icon"
-                          tabindex="0"
-                          aria-label="匹配方式说明"
-                        >
-                          <InfoFilled />
-                        </ElIcon>
-                      </ElTooltip>
-                    </span>
-                    <div class="more-search-popover__buttons">
-                      <ElTooltip
-                        v-for="m in matchModeOptions"
-                        :key="m.value"
-                        effect="light"
-                        placement="top"
-                        popper-class="match-mode-tooltip-popper"
-                      >
-                        <template #content>
-                          <div class="match-mode-tip">
-                            <div class="match-mode-tip__title">{{ m.label }}</div>
-                            <p class="match-mode-tip__desc">{{ m.desc }}</p>
-                          </div>
-                        </template>
-                        <button
-                          type="button"
-                          class="more-search-pill"
-                          :class="{ 'is-active': draftMatchMode === m.value }"
-                          @click="draftMatchMode = m.value"
-                        >
-                          {{ m.label }}
-                        </button>
-                      </ElTooltip>
-                    </div>
-                  </div>
-                  <div
-                    v-if="searchMode === 'normal'"
-                    class="more-search-popover__row more-search-popover__row--wrap"
-                  >
-                    <span class="more-search-popover__label">检索对象</span>
-                    <div class="more-search-popover__buttons more-search-popover__buttons--wrap">
-                      <button
-                        v-for="opt in NORMAL_SEARCH_TARGET_OPTIONS"
-                        :key="opt.value"
-                        type="button"
-                        class="more-search-pill"
-                        :class="{ 'is-active': draftNormalSearchTarget === opt.value }"
-                        @click="draftNormalSearchTarget = opt.value"
-                      >
-                        {{ opt.label }}
-                      </button>
-                    </div>
-                  </div>
-                  <div v-if="searchMode === 'normal'" class="more-search-popover__row more-search-popover__row--wrap">
-                    <span class="more-search-popover__label more-search-popover__label--with-tip">
-                      条件
-                      <ElTooltip
-                        effect="light"
-                        placement="top"
-                        popper-class="match-mode-tooltip-popper"
-                      >
-                        <template #content>
-                          <div class="match-mode-tip">
-                            <p class="match-mode-tip__desc match-mode-tip__desc--wide">
-                              比较符仅在检索对象为 IP、端口、优先级、ID 或含 IP/端口的组合时生效；其它检索对象下该项禁用，不参与比较。
-                            </p>
-                          </div>
-                        </template>
-                        <ElIcon
-                          class="more-search-popover__tip-icon"
-                          tabindex="0"
-                          aria-label="条件说明"
-                        >
-                          <InfoFilled />
-                        </ElIcon>
-                      </ElTooltip>
-                    </span>
-                    <div class="more-search-popover__buttons more-search-popover__buttons--wrap">
-                      <button
-                        v-for="op in NORMAL_COMPARE_OP_OPTIONS"
-                        :key="op.value"
-                        type="button"
-                        class="more-search-pill"
-                        :disabled="!draftNormalCompareOpEnabled"
-                        :class="{ 'is-active': draftNormalCompareOp === op.value }"
-                        @click="
-                          draftNormalCompareOp =
-                            draftNormalCompareOp === op.value ? '' : op.value
-                        "
-                      >
-                        {{ op.label }}
-                      </button>
-                    </div>
-                  </div>
-                  <div v-if="searchMode === 'normal'" class="more-search-popover__row">
-                    <span class="more-search-popover__label">是否含 any</span>
-                    <div class="more-search-popover__buttons">
-                      <ElTooltip
-                        effect="light"
-                        placement="top"
-                        popper-class="match-mode-tooltip-popper"
-                      >
-                        <template #content>
-                          <div class="match-mode-tip">
-                            <div class="match-mode-tip__title">是</div>
-                            <p class="match-mode-tip__desc">结果条目需过滤出含 any 的策略（源/目的/服务）</p>
-                          </div>
-                        </template>
-                        <button
-                          type="button"
-                          class="more-search-pill"
-                          :class="{ 'is-active': draftAnyMode === 'include' }"
-                          @click="draftAnyMode = draftAnyMode === 'include' ? '' : 'include'"
-                        >
-                          是
-                        </button>
-                      </ElTooltip>
-                      <ElTooltip
-                        effect="light"
-                        placement="top"
-                        popper-class="match-mode-tooltip-popper"
-                      >
-                        <template #content>
-                          <div class="match-mode-tip">
-                            <div class="match-mode-tip__title">否</div>
-                            <p class="match-mode-tip__desc">结果条目需过滤出不含 any 的策略</p>
-                          </div>
-                        </template>
-                        <button
-                          type="button"
-                          class="more-search-pill"
-                          :class="{ 'is-active': draftAnyMode === 'exclude' }"
-                          @click="draftAnyMode = draftAnyMode === 'exclude' ? '' : 'exclude'"
-                        >
-                          否
-                        </button>
-                      </ElTooltip>
-                    </div>
-                  </div>
-                  <div class="more-search-popover__footer">
-                    <ElButton size="small" @click="onMoreSearchClose">关闭</ElButton>
-                    <ElButton type="primary" size="small" @click="onMoreSearchConfirm">确定</ElButton>
-                  </div>
+                    {{ o.label }}
+                  </span>
                 </div>
-              </ElPopover>
+              </div>
+              <div class="filter-group">
+                <span class="filter-group-label">
+                  Any处理
+                  <ElTooltip placement="top" :show-after="200">
+                    <template #content>
+                      <div class="match-mode-tooltip">
+                        <div>不含any：匹配时不将策略中的"any"视为通配，仅精确匹配</div>
+                        <div>含any：匹配时将策略中的"any"视为通配，any可匹配任意输入值</div>
+                      </div>
+                    </template>
+                    <ElIcon class="filter-group-tip"><InfoFilled /></ElIcon>
+                  </ElTooltip>
+                </span>
+                <div class="filter-group-options">
+                  <span
+                    v-for="o in anyModeOptionsForUi"
+                    :key="o.value"
+                    class="filter-option"
+                    :class="{ 'is-active': anyMode === o.value, 'is-disabled': o.disabled }"
+                    @click="!o.disabled && (anyMode = o.value)"
+                  >
+                    {{ o.label }}
+                  </span>
+                </div>
+              </div>
+              <div class="filter-group">
+                <span class="filter-group-label">
+                  匹配模式
+                  <ElTooltip placement="top" :show-after="200">
+                    <template #content>
+                      <div class="match-mode-tooltip">
+                        <div>全包含：结果须覆盖全部输入条件，结果范围包含检索范围</div>
+                        <div>全部排除：结果排除所有输入条件</div>
+                        <div>精准匹配：结果与输入条件完全一致</div>
+                        <div>部分匹配：检索结果每一项都需要和输入条件有交叉</div>
+                      </div>
+                    </template>
+                    <ElIcon class="filter-group-tip"><InfoFilled /></ElIcon>
+                  </ElTooltip>
+                </span>
+                <div class="filter-group-options">
+                  <span
+                    v-for="m in matchModeOptions"
+                    :key="m.value"
+                    class="filter-option"
+                    :class="{ 'is-active': matchMode === m.value }"
+                    :title="m.desc"
+                    @click="matchMode = m.value"
+                  >
+                    {{ m.label }}
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -2867,30 +3035,26 @@ doSearch({ skipEmptyCheck: true });
             <!-- 高级模式：同一输入框内展示已添加条件标签 + 当前构建 + 连接词 -->
             <div class="search-row search-row--engine">
               <div class="search-input search-input--engine search-input--advanced">
-              <div class="search-mode-tabs-wrap search-mode-tabs-wrap--in-input">
-                <div class="search-mode-tabs" role="tablist">
-                  <button
-                    type="button"
-                    class="search-mode-tab"
-                    :class="{ 'is-active': isSearchMode('normal') }"
-                    role="tab"
-                    :aria-selected="isSearchMode('normal')"
-                    @click="switchSearchMode('normal')"
-                  >
-                    普通检索
-                  </button>
-                  <button
-                    type="button"
-                    class="search-mode-tab"
-                    :class="{ 'is-active': isSearchMode('advanced') }"
-                    role="tab"
-                    :aria-selected="isSearchMode('advanced')"
-                    @click="switchSearchMode('advanced')"
-                  >
-                    高级检索
-                  </button>
+                <div class="search-mode-icon-inline search-mode-icon-inline--advanced">
+                  <ElTooltip placement="bottom" effect="light" raw-content>
+                    <template #content>
+                      <div>
+                        当前为高级检索，支持字符串匹配。<br />
+                        点击图标切换普通检索。
+                      </div>
+                    </template>
+                    <ElButton
+                      type="primary"
+                      circle
+                      size="small"
+                      class="search-mode-toggle-btn"
+                      aria-label="切换普通/高级检索"
+                      @click="toggleSearchModeIcon"
+                    >
+                      <ElIcon><Operation /></ElIcon>
+                    </ElButton>
+                  </ElTooltip>
                 </div>
-              </div>
               <div class="search-input__inner search-input__inner--advanced">
                 <!-- 已添加 token（条件/连接词/括号） -->
                 <template v-for="t in advTokens" :key="t.id">
@@ -3030,7 +3194,7 @@ doSearch({ skipEmptyCheck: true });
                 </div>
               </div>
               <span class="search-input__suffix search-suffix search-suffix--compact">
-                <ElTooltip v-if="showResetSearchIcon" content="清空条件">
+                <ElTooltip content="清空条件">
                   <span class="search-reset-btn" role="button" tabindex="0" @click="resetSearch">
                     <ElIcon class="search-reset-btn__icon"><Close /></ElIcon>
                   </span>
@@ -3070,135 +3234,121 @@ doSearch({ skipEmptyCheck: true });
             </div>
           </div>
 
-          <div v-if="searchMode === 'normal' && normalFieldStats.length" class="field-stats-bar">
-            <span class="field-stats-label">条件分布</span>
-            <div class="field-stats-tags">
-              <button
-                v-for="s in normalFieldStats"
-                :key="s.label"
-                type="button"
-                class="field-stat-chip"
-                :class="{ 'is-active': fieldDistFilterLabel === s.label }"
-                @click="toggleFieldDistFilter(s.label)"
-              >
-                {{ s.label }}
-                <em v-if="s.showCount !== false" class="field-stat-num">{{ s.count }}</em>
-              </button>
-            </div>
-          </div>
         </div>
 
-        <!-- 策略标签统计（可折叠，默认收起） -->
+        <!-- 策略标签统计 -->
         <div class="tag-stats-section">
-          <div class="tag-stats-header" @click="toggleTagStats">
-            <span class="tag-title">
-              统计
-              <ElTooltip content="设置显示的子标签统计项">
-                <ElIcon class="tag-setting" @click.stop="tagSettingVisible = true"><Setting /></ElIcon>
-              </ElTooltip>
-              <ElTooltip content="刷新统计信息">
-                <ElIcon class="tag-refresh" @click.stop="refreshTagStats"><Refresh /></ElIcon>
-              </ElTooltip>
-            </span>
-            <ElIcon><ArrowDown v-if="tagStatsCollapsed" /><ArrowUp v-else /></ElIcon>
-          </div>
-          <div v-show="!tagStatsCollapsed" class="tag-stats-body">
-            <div v-if="lifecycleCategoryEnabled" class="tag-group">
-              <span class="tag-group-title">
-                状态/属性
-                <ElTooltip :content="LIFECYCLE_TOOLTIP" popper-class="tag-stats-tooltip-popper"><ElIcon class="tag-tip"><InfoFilled /></ElIcon></ElTooltip>
+          <div class="tag-stats-header">
+            <div class="tag-stats-header-left">
+              <span class="tag-title">
+                统计
+                <ElTooltip content="设置显示的子标签统计项">
+                  <ElIcon v-show="false" class="tag-setting" @click.stop="tagSettingVisible = true"><Setting /></ElIcon>
+                </ElTooltip>
+                <ElTooltip content="刷新统计信息">
+                  <ElIcon class="tag-refresh" @click.stop="refreshTagStats"><Refresh /></ElIcon>
+                </ElTooltip>
               </span>
-              <ElTag
-                v-for="it in visibleLifecycleEntries"
-                :key="'l-' + it.key"
-                :type="isTagSelected('lifecycle', it.key) ? 'primary' : 'info'"
-                size="small"
-                class="filter-tag"
-                @click="toggleTagFilter('lifecycle', it.key, it.label)"
-              >
-                {{ it.label }} {{ it.count }}
-              </ElTag>
-            </div>
-            <div v-if="qualityCategoryEnabled" class="tag-group">
-              <span class="tag-group-title">
-                策略质量
-                <ElTooltip :content="QUALITY_TOOLTIP" popper-class="tag-stats-tooltip-popper"><ElIcon class="tag-tip"><InfoFilled /></ElIcon></ElTooltip>
-              </span>
-              <ElTag
-                v-for="it in visibleQualityEntries"
-                :key="'q-' + it.key"
-                :type="isTagSelected('quality', it.key) ? 'primary' : 'info'"
-                size="small"
-                class="filter-tag"
-                @click="toggleTagFilter('quality', it.key, it.label)"
-              >
-                {{ it.label }} {{ it.count }}
-              </ElTag>
-            </div>
-            <div v-if="riskCategoryEnabled" class="tag-group">
-              <span class="tag-group-title">
-                风险与合规
-                <ElTooltip :content="RISK_TOOLTIP" popper-class="tag-stats-tooltip-popper"><ElIcon class="tag-tip"><InfoFilled /></ElIcon></ElTooltip>
-              </span>
-              <ElTag
-                v-for="it in visibleRiskEntries"
-                :key="'r-' + it.key"
-                :type="isTagSelected('risk', it.key) ? 'primary' : 'info'"
-                size="small"
-                class="filter-tag"
-                @click="toggleTagFilter('risk', it.key, it.label)"
-              >
-                {{ it.label }} {{ it.count }}
-              </ElTag>
-            </div>
-            <div v-if="businessCategoryEnabled" class="tag-group">
-              <span class="tag-group-title">
-                业务标签
-                <ElTooltip :content="BUSINESS_TOOLTIP" popper-class="tag-stats-tooltip-popper"><ElIcon class="tag-tip"><InfoFilled /></ElIcon></ElTooltip>
-              </span>
-              <span class="business-row">
-                <ElTag
-                  v-for="it in visibleBusinessEntries"
-                  :key="'b-' + it.key"
-                  :type="isTagSelected('business', it.key) ? 'primary' : 'info'"
-                  size="small"
-                  class="filter-tag"
-                  @click="toggleTagFilter('business', it.key, it.label)"
+              <div class="stat-tabs" @click.stop>
+                <span
+                  v-for="tab in statTabs"
+                  :key="tab.key"
+                  class="stat-tab"
+                  :class="{ 'is-active': activeStatTab === tab.key }"
+                  @click="activeStatTab = tab.key"
                 >
-                  <ElDropdown trigger="contextmenu">
-                    <span class="biz-tag">{{ it.label }} {{ it.count }}</span>
-                    <template #dropdown>
-                      <ElDropdownMenu>
-                        <ElDropdownItem @click="openEditBusiness(it.key)">编辑</ElDropdownItem>
-                        <ElDropdownItem divided @click="deleteBusiness(it.key)">删除</ElDropdownItem>
-                      </ElDropdownMenu>
-                    </template>
-                  </ElDropdown>
-                </ElTag>
-                <ElPopover v-model:visible="businessMoreVisible" placement="bottom-start" :width="360" trigger="click">
-                  <template #reference>
-                    <ElIcon v-if="allBusinessEntries.length > visibleBusinessEntries.length" class="biz-more"><MoreFilled /></ElIcon>
-                  </template>
-                  <div class="biz-more-panel">
+                  {{ tab.label }}
+                </span>
+              </div>
+            </div>
+          </div>
+          <div class="tag-stats-body">
+            <div class="tag-group">
+              <ElTooltip :content="activeStatTooltip" popper-class="tag-stats-tooltip-popper"><ElIcon class="tag-tip tag-tip--inline"><InfoFilled /></ElIcon></ElTooltip>
+              <!-- 业务标签（与其它标签样式统一，右键编辑/删除） -->
+              <template v-if="activeStatTab === 'business'">
+                <span class="business-row">
+                  <template v-for="(it, idx) in visibleBusinessEntries" :key="'b-' + it.key">
                     <ElTag
-                      v-for="it in allBusinessEntries"
-                      :key="'bm-' + it.key"
+                      v-if="idx < BUSINESS_MAX_VISIBLE"
+                      :type="isTagSelected('business', it.key) ? 'primary' : 'info'"
                       size="small"
                       class="filter-tag"
-                      :type="isTagSelected('business', it.key) ? 'primary' : 'info'"
                       @click="toggleTagFilter('business', it.key, it.label)"
+                      @contextmenu.prevent="openEditBusiness(it.key)"
                     >
                       {{ it.label }} {{ it.count }}
                     </ElTag>
-                  </div>
-                </ElPopover>
-                <ElTooltip content="添加业务标签">
-                  <ElIcon class="biz-add" @click="openAddBusiness"><Plus /></ElIcon>
-                </ElTooltip>
-                <ElTooltip content="标签管理">
-                  <ElIcon class="biz-manage" @click="gotoTagManage"><Link /></ElIcon>
-                </ElTooltip>
-              </span>
+                  </template>
+                  <ElPopover v-model:visible="businessMoreVisible" placement="bottom-start" :width="360" trigger="click">
+                    <template #reference>
+                      <ElIcon v-if="visibleBusinessEntries.length > BUSINESS_MAX_VISIBLE" class="biz-more"><MoreFilled /></ElIcon>
+                    </template>
+                    <div class="biz-more-panel">
+                      <ElTag
+                        v-for="it in visibleBusinessEntries"
+                        :key="'bm-' + it.key"
+                        size="small"
+                        class="filter-tag"
+                        :type="isTagSelected('business', it.key) ? 'primary' : 'info'"
+                        @click="toggleTagFilter('business', it.key, it.label)"
+                      >
+                        {{ it.label }} {{ it.count }}
+                      </ElTag>
+                      <div class="biz-more-actions">
+                        <ElButton size="small" text @click="openAddBusiness">添加</ElButton>
+                        <ElButton size="small" text @click="gotoTagManage">标签管理</ElButton>
+                      </div>
+                    </div>
+                  </ElPopover>
+                </span>
+              </template>
+              <!-- 策略组标签 -->
+              <template v-else-if="activeStatTab === 'policyGroup'">
+                <span class="business-row">
+                  <template v-for="(it, idx) in policyGroupEntries" :key="'pg-' + it.label">
+                    <ElTag
+                      v-if="idx < POLICY_GROUP_MAX_VISIBLE"
+                      :type="isTagSelected('policyGroup', it.label) ? 'primary' : 'info'"
+                      size="small"
+                      class="filter-tag"
+                      @click="toggleTagFilter('policyGroup', it.label, it.label)"
+                    >
+                      {{ it.label }} ({{ it.count }})
+                    </ElTag>
+                  </template>
+                  <ElPopover v-model:visible="policyGroupMoreVisible" placement="bottom-start" :width="360" trigger="click">
+                    <template #reference>
+                      <ElIcon v-if="policyGroupEntries.length > POLICY_GROUP_MAX_VISIBLE" class="biz-more"><MoreFilled /></ElIcon>
+                    </template>
+                    <div class="biz-more-panel">
+                      <ElTag
+                        v-for="it in policyGroupEntries"
+                        :key="'pgm-' + it.label"
+                        size="small"
+                        class="filter-tag"
+                        :type="isTagSelected('policyGroup', it.label) ? 'primary' : 'info'"
+                        @click="toggleTagFilter('policyGroup', it.label, it.label)"
+                      >
+                        {{ it.label }} ({{ it.count }})
+                      </ElTag>
+                    </div>
+                  </ElPopover>
+                </span>
+              </template>
+              <!-- 其他大类 -->
+              <template v-else>
+                <ElTag
+                  v-for="it in (activeStatTab === 'lifecycle' ? visibleLifecycleEntries : activeStatTab === 'quality' ? visibleQualityEntries : visibleRiskEntries)"
+                  :key="activeStatTab + '-' + it.key"
+                  :type="isTagSelected(activeStatTab, it.key) ? 'primary' : 'info'"
+                  size="small"
+                  class="filter-tag"
+                  @click="toggleTagFilter(activeStatTab, it.key, it.label)"
+                >
+                  {{ it.label }} {{ it.count }}
+                </ElTag>
+              </template>
             </div>
           </div>
         </div>
@@ -3294,8 +3444,34 @@ doSearch({ skipEmptyCheck: true });
                 </template>
               </ElDropdown>
               <ElButton type="primary" size="small" @click="openArchiveEditBatch">编辑档案</ElButton>
-              <ElButton type="primary" size="small" @click="expireExportVisible = true">到期策略导出</ElButton>
+              <ElButton type="primary" size="small" @click="openConfigDownload">配置下载</ElButton>
+              <ElButton type="primary" size="small" @click="configImportVisible = true">配置导入</ElButton>
+              <ElDropdown trigger="click">
+                <ElButton type="primary" size="small">更多<ElIcon class="el-icon--right"><ArrowDown /></ElIcon></ElButton>
+                <template #dropdown>
+                  <ElDropdownMenu>
+                    <ElDropdownItem :disabled="selectedRows.length !== 2" @click="openConfigCompare">对比分析</ElDropdownItem>
+                    <ElDropdownItem :disabled="selectedRows.length === 0" @click="openClosePolicyDialog">关闭策略</ElDropdownItem>
+                    <ElDropdownItem @click="gotoWorkOrder">工单回收</ElDropdownItem>
+                    <ElDropdownItem @click="gotoWorkOrderDirect">直接回收</ElDropdownItem>
+                    <ElDropdownItem @click="expireExportVisible = true">到期策略导出</ElDropdownItem>
+                  </ElDropdownMenu>
+                </template>
+              </ElDropdown>
               <div class="table-toolbar__right">
+                <div class="table-toolbar__keyword">
+                  <ElInput
+                    v-model="listKeywordFilter"
+                    size="small"
+                    placeholder="输入关键字过滤"
+                    clearable
+                    class="keyword-filter-input"
+                  >
+                    <template #prefix>
+                      <ElIcon><Search /></ElIcon>
+                    </template>
+                  </ElInput>
+                </div>
                 <ElPopover
                   v-model:visible="columnSettingVisible"
                   placement="bottom-end"
@@ -3478,7 +3654,18 @@ doSearch({ skipEmptyCheck: true });
                       <span>ID：</span><span v-html="highlightSearchHtml(row.id)" />
                     </div>
                     <div v-if="isFieldVisible('policyInfo', 'scoreInfo') && row.score !== undefined" class="cell-line policy-score-line">
-                      <ElTag :type="getPolicyScoreTagType(row)" size="small" effect="light">评分 {{ row.score }}</ElTag>
+                      <ElTag
+                        :type="getPolicyScoreTagType(row)"
+                        size="small"
+                        effect="light"
+                        class="policy-score-tag"
+                        @click="openScoreReport(row)"
+                      >
+                        <span class="policy-score-tag__content">
+                          <span>{{ formatPolicyScoreTag(row) }}</span>
+                          <ElIcon class="policy-score-tag__icon"><View /></ElIcon>
+                        </span>
+                      </ElTag>
                     </div>
                   </div>
                 </template>
@@ -3641,7 +3828,7 @@ doSearch({ skipEmptyCheck: true });
               <ElTableColumn
                 v-if="col.key === 'operation'"
                 :label="col.label"
-                min-width="100"
+                width="auto"
                 class-name="op-column"
                 :fixed="columnFixedProp(col)"
               >
@@ -3919,183 +4106,250 @@ doSearch({ skipEmptyCheck: true });
       </div>
     </ElDialog>
     <ElDialog
+      v-model="scoreReportVisible"
+      width="720px"
+      class="score-report-dialog"
+    >
+      <template #header="{ titleId, titleClass }">
+        <div class="dialog-title-with-doc">
+          <span :id="titleId" :class="titleClass">评分报告</span>
+          <DialogPrototypeDoc doc-key="policy-analysis-security-policy-score-report" business-short-name="安全策略" />
+        </div>
+      </template>
+      <div v-if="scoreReportRow" class="score-report-dialog__body">
+        <div class="score-report-dialog__summary">
+          <div>
+            <div class="score-report-dialog__title">{{ scoreReportRow.name }}（{{ scoreReportRow.id }}）</div>
+            <div class="score-report-dialog__desc">{{ scoreReportLevelMeta.description }}</div>
+          </div>
+          <ElTag :type="scoreReportLevelMeta.color" size="large">{{ formatScoreReportTag(scoreReportRow) }}</ElTag>
+        </div>
+
+        <div v-if="scoreReportDisplayItems.length" class="score-report-dialog__list">
+          <div v-for="item in scoreReportDisplayItems" :key="`${scoreReportRow.id}-${item.typeKey}`" class="score-report-card">
+            <div class="score-report-card__header">
+              <span class="score-report-card__title">{{ item.typeLabel }}</span>
+              <ElTag :type="getScoreLevelMeta(item.levelKey).color" size="small">{{ item.levelLabel }} {{ item.score }}分</ElTag>
+            </div>
+            <div class="score-report-card__line">说明：{{ item.description }}</div>
+            <div class="score-report-card__line score-report-card__line--action">
+              <span class="score-report-card__text">建议：{{ item.suggestion }}</span>
+              <ElButton type="primary" link @click="openOptimizeFromScoreReport(item)">去处理</ElButton>
+            </div>
+          </div>
+        </div>
+
+        <div v-else class="score-report-empty">
+          当前策略未命中已定义问题项，或仅命中暂未纳入分级的类型，当前按无风险处理。
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="score-report-dialog__footer">
+          <ElButton @click="scoreReportVisible = false">关闭</ElButton>
+          <ElButton type="primary" plain @click="downloadScoreReport">下载</ElButton>
+        </div>
+      </template>
+    </ElDialog>
+
+    <ElDialog
       v-model="optimizeVisible"
-      title="策略优化"
       :fullscreen="optimizeMaximized"
       width="92vw"
       top="2vh"
       class="optimize-dialog"
     >
+      <template #header="{ titleId, titleClass }">
+        <div class="optimize-dialog__header">
+          <span :id="titleId" :class="titleClass">策略优化</span>
+          <DialogPrototypeDoc
+            docKey="policy-analysis-security-policy-optimize"
+            businessShortName="策略优化"
+            tooltip-text="原型说明"
+          />
+        </div>
+      </template>
       <div class="optimize-dialog__layout">
-        <div class="optimize-dialog__top">
-          <div class="optimize-panel">
-            <div class="optimize-panel__title">当前策略基础信息</div>
-            <div class="optimize-grid">
-              <div v-for="f in optimizeCompareFields" :key="`base-${f.key}`" class="optimize-grid__row">
-                <span class="optimize-grid__k">{{ f.label }}</span>
-                <span class="optimize-grid__v">{{ optimizeFieldValue(optimizeDialogRow, f.key) }}</span>
+        <div class="optimize-dialog__main">
+          <div class="optimize-dialog__left">
+            <div class="optimize-panel optimize-panel--info">
+              <div class="optimize-panel__title">命中类型与建议</div>
+              <div v-if="optimizeCurrentTypes.length === 0" class="optimize-empty">
+                当前策略暂无优化建议
               </div>
-            </div>
-          </div>
-
-          <div class="optimize-panel">
-            <div class="optimize-panel__title">命中类型与建议</div>
-            <div class="optimize-types">
-              <ElButton
-                v-for="typ in optimizeCurrentTypes"
-                :key="typ"
-                size="small"
-                :type="optimizeSelectedType === typ ? 'primary' : 'default'"
-                @click="optimizeSelectedType = typ"
-              >
-                {{ typ }}
-              </ElButton>
-            </div>
-            <div class="optimize-suggestion">{{ optimizeSuggestion }}</div>
-            <div class="optimize-actions">
-              <span class="optimize-actions__label">可选操作</span>
-              <ElButton
-                v-for="act in optimizeActionOptions"
-                :key="act"
-                size="small"
-                :type="optimizeSelectedAction === act ? 'primary' : 'default'"
-                @click="optimizeSelectedAction = act"
-              >
-                {{ act }}
-              </ElButton>
-            </div>
-          </div>
-
-          <div class="optimize-panel optimize-panel--compare">
-            <div class="optimize-panel__title">相关策略对比</div>
-            <div v-if="optimizeRelatedRows.length" class="optimize-compare">
-              <div class="optimize-compare__head">
-                <span>字段</span>
-                <span>当前策略</span>
-                <span>相关策略</span>
-              </div>
-              <div
-                v-for="peer in optimizeRelatedRows"
-                :key="peer.id"
-                class="optimize-compare__block"
-              >
-                <div
-                  v-for="f in optimizeCompareFields"
-                  :key="`${peer.id}-${f.key}`"
-                  class="optimize-compare__row"
-                  :class="{ 'is-diff': optimizeDifferent(optimizeDialogRow, peer, f.key) }"
+              <div v-else class="optimize-types">
+                <ElButton
+                  v-for="typ in optimizeCurrentTypes"
+                  :key="typ"
+                  size="small"
+                  :type="optimizeSelectedType === typ ? 'primary' : 'default'"
+                  @click="optimizeSelectedType = typ"
                 >
-                  <span class="optimize-compare__k">{{ f.label }}</span>
-                  <span class="optimize-compare__v">{{ optimizeFieldValue(optimizeDialogRow, f.key) }}</span>
-                  <span class="optimize-compare__v">{{ optimizeFieldValue(peer, f.key) }}</span>
+                  {{ typ }}
+                </ElButton>
+              </div>
+              <div v-if="optimizeCurrentTypes.length > 0" class="optimize-suggestion">{{ optimizeSuggestion }}</div>
+
+              <div class="optimize-panel__sub-head">
+                <div class="optimize-panel__sub-title">策略信息</div>
+                <div class="optimize-origin-actions">
+                  <ElButton size="small" @click="showOriginalConfig(optimizeDialogRow, '当前策略')">当前原始配置</ElButton>
+                  <ElButton
+                    v-if="optimizeTypeSupportsCompare && optimizeRelatedRows.length"
+                    size="small"
+                    @click="showOriginalConfig(optimizeRelatedRows[0] ?? null, '对比策略')"
+                  >
+                    对比原始配置
+                  </ElButton>
+                  <ElButton size="small" @click="openConfigCompare">配置对比</ElButton>
+                </div>
+              </div>
+              <div class="optimize-compare">
+                <div class="optimize-compare__head">
+                  <span>字段</span>
+                  <span>当前策略</span>
+                  <span>相关策略</span>
+                </div>
+                <div
+                  v-for="peer in optimizeTypeSupportsCompare && optimizeRelatedRows.length ? optimizeRelatedRows : [null]"
+                  :key="peer?.id || 'empty-peer'"
+                  class="optimize-compare__block"
+                >
+                  <div
+                    v-for="f in optimizeCompareFields"
+                    :key="`${peer?.id || 'empty-peer'}-${f.key}`"
+                    class="optimize-compare__row"
+                    :class="{ 'is-diff': optimizeDifferent(optimizeDialogRow, peer, f.key) }"
+                  >
+                    <span class="optimize-compare__k">{{ f.label }}</span>
+                    <span class="optimize-compare__v" :title="optimizeFieldValue(optimizeDialogRow, f.key)">
+                      {{ optimizeFieldValue(optimizeDialogRow, f.key) }}
+                    </span>
+                    <span class="optimize-compare__v" :title="optimizeFieldValue(peer, f.key)">
+                      {{ optimizeFieldValue(peer, f.key) }}
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
-            <div v-else class="optimize-empty">当前命中类型暂无相关策略。</div>
-            <div class="optimize-origin-actions">
-              <ElButton size="small" @click="showOriginalConfig(optimizeDialogRow, '当前策略')">当前原始配置</ElButton>
-              <ElButton
-                size="small"
-                :disabled="!optimizeRelatedRows.length"
-                @click="showOriginalConfig(optimizeRelatedRows[0] || null, '对比策略')"
-              >
-                对比原始配置
-              </ElButton>
-              <ElButton size="small" type="primary" plain @click="openConfigCompare">配置对比</ElButton>
-            </div>
-          </div>
-        </div>
-
-        <div class="optimize-dialog__bottom">
-          <div class="optimize-panel__title">配置区 / 命令区</div>
-
-          <div v-if="optimizeShowCommandArea" class="optimize-command-box">
-            <div v-if="optimizeSelectedAction === '删除'" class="optimize-delete-extra">
-              <ElCheckbox
-                v-model="optimizeDeleteRefs"
-                :disabled="optimizeDeleteRefsLocked"
-                @change="onToggleDeleteRefs"
-              >
-                删除引用对象
-              </ElCheckbox>
-              <span v-if="optimizeDeleteRefsMsg" class="optimize-warn">{{ optimizeDeleteRefsMsg }}</span>
-            </div>
-            <ElInput
-              :model-value="buildOptimizeCommand(optimizeSelectedAction)"
-              type="textarea"
-              :rows="9"
-              readonly
-            />
           </div>
 
-          <div v-else-if="optimizeSelectedAction === '收敛'" class="optimize-form">
-            <div class="optimize-form__row">
-              <span>采集时间范围</span>
-              <ElSelect v-model="optimizeConvergeForm.range" style="width: 220px">
-                <ElOption label="最近7天" value="最近7天" />
-                <ElOption label="最近30天" value="最近30天" />
-                <ElOption label="最近90天" value="最近90天" />
-              </ElSelect>
-              <span>服务访问top</span>
-              <ElSelect v-model="optimizeConvergeForm.serviceTop" style="width: 140px">
-                <ElOption :label="10" :value="10" />
-                <ElOption :label="20" :value="20" />
-                <ElOption :label="50" :value="50" />
-              </ElSelect>
-            </div>
-            <div class="optimize-form__row">
-              <span>收敛方式</span>
-              <ElSelect v-model="optimizeConvergeForm.strategy" style="width: 220px">
-                <ElOption label="按命中优先保留" value="按命中优先保留" />
-                <ElOption label="按最小权限收敛" value="按最小权限收敛" />
-              </ElSelect>
-              <span>合并方式</span>
-              <ElSelect v-model="optimizeConvergeForm.mergeMode" style="width: 220px">
-                <ElOption label="同区域同动作合并" value="同区域同动作合并" />
-                <ElOption label="同方向策略合并" value="同方向策略合并" />
-              </ElSelect>
-            </div>
-            <div class="optimize-form__row">
-              <span>子网掩码</span>
-              <ElSelect v-model="optimizeConvergeForm.mask" style="width: 140px">
-                <ElOption label="/32" value="/32" />
-                <ElOption label="/24" value="/24" />
-                <ElOption label="/16" value="/16" />
-              </ElSelect>
-              <ElButton type="primary" @click="confirmConverge">确定</ElButton>
-            </div>
-          </div>
+          <div class="optimize-dialog__right">
+            <div class="optimize-panel optimize-panel--operate">
+              <div class="optimize-panel__title">处理方式</div>
+              <div class="optimize-actions">
+                <ElButton
+                  v-for="act in optimizeActionOptions"
+                  :key="act"
+                  size="small"
+                  :type="optimizeSelectedAction === act ? 'primary' : 'default'"
+                  @click="optimizeSelectedAction = act"
+                >
+                  {{ act }}
+                </ElButton>
+              </div>
 
-          <div v-else-if="optimizeSelectedAction === '备注'" class="optimize-form">
-            <div class="optimize-form__row">
-              <span>备注</span>
-              <ElInput
-                v-model="optimizeRemarkInput"
-                maxlength="60"
-                show-word-limit
-                placeholder="请输入备注，最多60字"
-              />
-              <ElButton type="primary" @click="confirmRemark">确定</ElButton>
-            </div>
-          </div>
+              <div v-if="optimizeShowCommandArea" class="optimize-form">
+                <div v-if="optimizeSelectedAction === '删除'" class="optimize-delete-extra">
+                  <ElCheckbox
+                    v-model="optimizeDeleteRefs"
+                    :disabled="optimizeDeleteRefsLocked"
+                    @change="onToggleDeleteRefs"
+                  >
+                    删除引用对象
+                  </ElCheckbox>
+                  <span v-if="optimizeDeleteRefsMsg" class="optimize-warn">{{ optimizeDeleteRefsMsg }}</span>
+                </div>
+              </div>
 
-          <div v-else-if="optimizeSelectedAction === '加白'" class="optimize-form">
-            <div class="optimize-form__row">
-              <span>加白备注</span>
-              <ElInput
-                v-model="optimizeWhitelistInput"
-                maxlength="32"
-                show-word-limit
-                :disabled="optimizeWhitelistSaved"
-                placeholder="请输入加白备注，最多32字"
-              />
-              <ElButton type="primary" :disabled="optimizeWhitelistSaved" @click="saveWhitelist">保存</ElButton>
-            </div>
-          </div>
+              <div v-else-if="optimizeSelectedAction === '收敛'" class="optimize-form">
+                <div class="optimize-form__row">
+                  <span>采集时间范围</span>
+                  <ElSelect v-model="optimizeConvergeForm.range" style="width: 220px">
+                    <ElOption label="最近7天" value="最近7天" />
+                    <ElOption label="最近30天" value="最近30天" />
+                    <ElOption label="最近90天" value="最近90天" />
+                  </ElSelect>
+                  <span>服务访问top</span>
+                  <ElSelect v-model="optimizeConvergeForm.serviceTop" style="width: 140px">
+                    <ElOption :label="10" :value="10" />
+                    <ElOption :label="20" :value="20" />
+                    <ElOption :label="50" :value="50" />
+                  </ElSelect>
+                </div>
+                <div class="optimize-form__row">
+                  <span>收敛方式</span>
+                  <ElSelect v-model="optimizeConvergeForm.strategy" style="width: 220px">
+                    <ElOption label="按命中优先保留" value="按命中优先保留" />
+                    <ElOption label="按最小权限收敛" value="按最小权限收敛" />
+                  </ElSelect>
+                  <span>合并方式</span>
+                  <ElSelect v-model="optimizeConvergeForm.mergeMode" style="width: 220px">
+                    <ElOption label="同区域同动作合并" value="同区域同动作合并" />
+                    <ElOption label="同方向策略合并" value="同方向策略合并" />
+                  </ElSelect>
+                </div>
+                <div class="optimize-form__row">
+                  <span>子网掩码</span>
+                  <ElSelect v-model="optimizeConvergeForm.mask" style="width: 140px">
+                    <ElOption label="/32" value="/32" />
+                    <ElOption label="/24" value="/24" />
+                    <ElOption label="/16" value="/16" />
+                  </ElSelect>
+                  <ElButton type="primary" @click="confirmConverge">确定</ElButton>
+                </div>
+              </div>
 
-          <div v-if="optimizeConfigSummary" class="optimize-config-summary">{{ optimizeConfigSummary }}</div>
-          <div v-if="optimizeGeneratedCommand && !optimizeShowCommandArea" class="optimize-command-box optimize-command-box--inline">
-            <ElInput :model-value="optimizeGeneratedCommand" type="textarea" :rows="6" readonly />
+              <div v-else-if="optimizeSelectedAction === '备注'" class="optimize-form">
+                <div class="optimize-form__row">
+                  <span>备注</span>
+                  <ElInput
+                    v-model="optimizeRemarkInput"
+                    maxlength="60"
+                    show-word-limit
+                    placeholder="请输入备注，最多60字"
+                  />
+                  <ElButton type="primary" @click="confirmRemark">确定</ElButton>
+                </div>
+              </div>
+
+              <div v-else-if="optimizeSelectedAction === '加白'" class="optimize-form">
+                <div class="optimize-form__row">
+                  <span>加白备注</span>
+                  <ElInput
+                    v-model="optimizeWhitelistInput"
+                    maxlength="32"
+                    show-word-limit
+                    :disabled="optimizeWhitelistSaved"
+                    placeholder="请输入加白备注，最多32字"
+                  />
+                </div>
+              </div>
+
+              <ElDivider class="optimize-command-divider" />
+              <div class="optimize-panel__title optimize-panel__title--command">配置命令</div>
+
+              <div class="optimize-command-box">
+                <div v-if="optimizeSelectedAction === '加白'" class="optimize-command-empty">选中操作无需生成命令</div>
+                <ElInput
+                  v-else-if="optimizeShowCommandArea"
+                  :model-value="buildOptimizeCommand(optimizeSelectedAction)"
+                  type="textarea"
+                  :rows="18"
+                  readonly
+                />
+                <ElInput
+                  v-else-if="optimizeGeneratedCommand"
+                  :model-value="optimizeGeneratedCommand"
+                  type="textarea"
+                  :rows="18"
+                  readonly
+                />
+                <div v-else class="optimize-command-empty">当前操作尚未生成命令。</div>
+              </div>
+
+              <div v-if="optimizeConfigSummary" class="optimize-config-summary">{{ optimizeConfigSummary }}</div>
+            </div>
           </div>
         </div>
       </div>
@@ -4103,13 +4357,29 @@ doSearch({ skipEmptyCheck: true });
       <template #footer>
         <div class="optimize-dialog__footer">
           <ElButton @click="optimizeVisible = false">关闭</ElButton>
-          <ElButton type="primary" @click="directDispatchOptimize">直接下发</ElButton>
-          <ElButton type="primary" plain @click="ticketDispatchOptimize">工单下发</ElButton>
+          <ElButton
+            v-if="optimizeSelectedAction === '加白'"
+            type="primary"
+            :disabled="optimizeWhitelistSaved"
+            @click="saveWhitelist"
+          >
+            保存
+          </ElButton>
+          <template v-else>
+            <ElButton type="primary" @click="directDispatchOptimize">直接下发</ElButton>
+            <ElButton type="primary" plain @click="ticketDispatchOptimize">工单下发</ElButton>
+          </template>
         </div>
       </template>
     </ElDialog>
 
-    <ElDialog v-model="optimizeOriginalConfigVisible" :title="optimizeOriginalConfigTitle" width="760px">
+    <ElDialog v-model="optimizeOriginalConfigVisible" width="760px">
+      <template #header="{ titleId, titleClass }">
+        <div class="optimize-origin-dialog__header">
+          <span :id="titleId" :class="titleClass">{{ optimizeOriginalConfigTitle }}</span>
+          <ElButton size="small" @click="downloadOptimizeOriginalConfig">下载</ElButton>
+        </div>
+      </template>
       <pre class="optimize-origin-pre">{{ optimizeOriginalConfigContent }}</pre>
     </ElDialog>
     <ElDialog v-model="batchCommandVisible" title="配置命令" width="640px">
@@ -4292,6 +4562,15 @@ doSearch({ skipEmptyCheck: true });
           </span>
           <ElInput :model-value="archiveEditRow?.remark || ''" readonly placeholder="-" type="textarea" :rows="2" />
         </div>
+        <div class="archive-edit-row archive-edit-row--readonly">
+          <span class="archive-edit-label">
+            <span>策略组</span>
+            <ElTooltip content="从配置获取的策略组标签信息，仅读" placement="top">
+              <ElIcon class="archive-lines-tip"><InfoFilled /></ElIcon>
+            </ElTooltip>
+          </span>
+          <ElInput :model-value="archiveEditRow?.policyGroupTitle || ''" readonly placeholder="-" />
+        </div>
         <div class="archive-edit-row">
           <span class="archive-edit-label">专线</span>
           <div class="archive-edit-lines-wrap">
@@ -4382,11 +4661,206 @@ doSearch({ skipEmptyCheck: true });
     <ElDialog v-model="expireExportVisible" title="到期策略导出" width="640px">
       <div style="min-height: 160px; color: var(--el-text-color-secondary);">到期策略导出内容后续补充（占位）。</div>
     </ElDialog>
+    <ElDialog v-model="closePolicyVisible" title="关闭策略" width="480px">
+      <div style="min-height: 120px; color: var(--el-text-color-secondary);">
+        <p>已选中 <strong>{{ selectedRows.length }}</strong> 条策略，确认关闭？</p>
+        <p style="margin-top: 8px; font-size: 12px;">（URL 占位，后续对接关闭流程）</p>
+      </div>
+      <template #footer>
+        <ElButton @click="closePolicyVisible = false">取消</ElButton>
+        <ElButton type="primary" @click="confirmClosePolicy">确定关闭</ElButton>
+      </template>
+    </ElDialog>
     <ElDialog v-model="saveTemplateVisible" title="另存为列设置模版" width="400px">
       <ElInput v-model="saveTemplateName" placeholder="输入模版名称" clearable @keydown.enter="saveColumnTemplate" />
       <template #footer>
         <ElButton @click="saveTemplateVisible = false">取消</ElButton>
         <ElButton type="primary" @click="saveColumnTemplate">保存</ElButton>
+      </template>
+    </ElDialog>
+
+    <!-- 更多检索条件弹窗（全字段） -->
+    <ElDialog v-model="moreSearchDialogVisible" title="更多检索条件" width="640px" @close="cancelMoreSearchDialog">
+      <div class="more-search-form">
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">ID</span>
+          <ElInput v-model="draftExtraFilters.policyId" placeholder="输入策略 ID" clearable size="small" />
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">名称</span>
+          <ElInput v-model="draftExtraFilters.policyName" placeholder="输入策略名称" clearable size="small" />
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">评分等级</span>
+          <ElSelect v-model="draftExtraFilters.scoreLevelLabel" placeholder="请选择" clearable size="small" style="width:100%">
+            <ElOption v-for="opt in SCORE_LEVEL_SEARCH_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
+          </ElSelect>
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">优先级</span>
+          <ElInput v-model="draftExtraFilters.priority" placeholder="输入优先级" clearable size="small" />
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">源区域</span>
+          <ElInput
+            :model-value="displayMultiText(draftExtraFilters.srcZones)"
+            readonly
+            placeholder="点击选择…"
+            size="small"
+            @click="openMultiPicker('srcZone')"
+          />
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">目的区域</span>
+          <ElInput
+            :model-value="displayMultiText(draftExtraFilters.dstZones)"
+            readonly
+            placeholder="点击选择…"
+            size="small"
+            @click="openMultiPicker('dstZone')"
+          />
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">源对象</span>
+          <ElInput
+            :model-value="displayMultiText(draftExtraFilters.srcObjects)"
+            readonly
+            placeholder="点击选择…"
+            size="small"
+            @click="openMultiPicker('srcObj')"
+          />
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">目的对象</span>
+          <ElInput
+            :model-value="displayMultiText(draftExtraFilters.dstObjects)"
+            readonly
+            placeholder="点击选择…"
+            size="small"
+            @click="openMultiPicker('dstObj')"
+          />
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">服务对象</span>
+          <ElInput
+            :model-value="displayMultiText(draftExtraFilters.serviceObjects)"
+            readonly
+            placeholder="点击选择…"
+            size="small"
+            @click="openMultiPicker('svcObj')"
+          />
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">动作</span>
+          <ElSelect v-model="draftExtraFilters.action" placeholder="请选择" clearable size="small" style="width:100%">
+            <ElOption label="允许" value="allow" />
+            <ElOption label="拒绝" value="deny" />
+          </ElSelect>
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">优化类型</span>
+          <ElSelect v-model="draftExtraFilters.optimizeType" placeholder="请选择" clearable size="small" style="width:100%">
+            <ElOption v-for="opt in OPTIMIZE_TYPE_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
+          </ElSelect>
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">状态</span>
+          <ElSelect v-model="draftExtraFilters.status" placeholder="请选择" clearable size="small" style="width:100%">
+            <ElOption label="启用" value="enabled" />
+            <ElOption label="停用" value="disabled" />
+          </ElSelect>
+        </div>
+        <div class="more-search-form__row">
+          <span class="more-search-form__label">档案</span>
+          <ElInput v-model="draftExtraFilters.archive" placeholder="输入档案内容" clearable size="small" />
+        </div>
+      </div>
+      <template #footer>
+        <ElButton @click="cancelMoreSearchDialog">取消</ElButton>
+        <ElButton type="primary" @click="confirmMoreSearchDialog">确定</ElButton>
+      </template>
+    </ElDialog>
+
+    <!-- 多选弹窗（源区域/目的区域/源对象/目的对象/服务对象） -->
+    <ElDialog v-model="multiPickerVisible" :title="multiPickerTitle" width="480px">
+      <ElCheckboxGroup v-model="multiPickerSelected" class="multi-picker-group">
+        <ElCheckbox v-for="opt in multiPickerOptions" :key="opt" :label="opt">
+          {{ opt }}
+        </ElCheckbox>
+      </ElCheckboxGroup>
+      <template #footer>
+        <ElButton @click="multiPickerVisible = false">取消</ElButton>
+        <ElButton type="primary" @click="confirmMultiPicker">确定</ElButton>
+      </template>
+    </ElDialog>
+
+    <!-- 对比分析弹窗 -->
+    <ElDialog v-model="configCompareVisible" title="对比分析" width="90vw" top="4vh">
+      <div class="config-compare-layout" v-if="configCompareRows.length === 2">
+        <div class="config-compare-panel" v-for="(row, idx) in configCompareRows" :key="row.id">
+          <div class="config-compare-panel__title">{{ idx === 0 ? '策略 A' : '策略 B' }} — {{ row.name }} ({{ row.id }})</div>
+          <pre class="config-compare-pre">{{ buildConfigCommandText(row) }}</pre>
+        </div>
+      </div>
+      <template #footer>
+        <ElButton @click="configCompareVisible = false">关闭</ElButton>
+      </template>
+    </ElDialog>
+
+    <!-- 配置导入弹窗 -->
+    <ElDialog v-model="configImportVisible" title="配置导入" width="560px">
+      <div class="config-import-form">
+        <div class="config-import-form__row">
+          <span class="config-import-form__label">选择防火墙</span>
+          <ElSelect v-model="configImportDeviceIds" multiple placeholder="请选择防火墙" style="width:100%" size="small">
+            <ElOption
+              v-for="dev in allDeviceOptions"
+              :key="dev.value"
+              :label="dev.label"
+              :value="dev.value"
+            />
+          </ElSelect>
+        </div>
+        <div class="config-import-form__row">
+          <span class="config-import-form__label">选择配置文件</span>
+          <ElUpload
+            :auto-upload="false"
+            :show-file-list="true"
+            :limit="10"
+            :on-change="onConfigFileChange"
+            class="config-import-upload"
+          >
+            <ElButton size="small" type="primary">选择文件</ElButton>
+            <template #tip>
+              <div class="el-upload__tip">支持 .txt / .cfg / .conf 格式</div>
+            </template>
+          </ElUpload>
+        </div>
+      </div>
+      <template #footer>
+        <ElButton @click="configImportVisible = false">取消</ElButton>
+        <ElButton type="primary" @click="confirmConfigImport">确定导入</ElButton>
+      </template>
+    </ElDialog>
+
+    <!-- 配置下载弹窗 -->
+    <ElDialog v-model="configDownloadVisible" title="配置下载" width="480px">
+      <div class="config-download-form">
+        <div class="config-download-form__row">
+          <span class="config-download-form__label">选择防火墙</span>
+          <ElSelect v-model="configDownloadDevices" multiple placeholder="请选择防火墙" style="width:100%" size="small">
+            <ElOption
+              v-for="dev in allDeviceOptions"
+              :key="dev.value"
+              :label="dev.label"
+              :value="dev.value"
+            />
+          </ElSelect>
+        </div>
+      </div>
+      <template #footer>
+        <ElButton @click="configDownloadVisible = false">取消</ElButton>
+        <ElButton type="primary" @click="confirmConfigDownload">确定下载</ElButton>
       </template>
     </ElDialog>
 
@@ -4432,12 +4906,12 @@ doSearch({ skipEmptyCheck: true });
   --search-tab-muted: #94a3b8;
   --search-engine-h: 40px;
 }
-/* 检索条本体由输入框 + 右侧「更多」构成，避免与外层再套一层边框；左右无内边距以便与下方统计卡片外缘对齐 */
+/* 检索条与条件区整体卡片 */
 .search-bar.search-bar--engine {
-  border: none;
-  background: transparent;
-  box-shadow: none;
-  padding: 0;
+  border: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-light);
+  border-radius: 8px;
+  padding: 12px;
 }
 .search-mode-tabs-wrap {
   display: inline-flex;
@@ -4912,54 +5386,87 @@ mark.search-hit {
   background: var(--el-color-primary-light-9);
   color: var(--el-color-primary);
 }
-.field-stats-bar {
+/* 检索模式切换 Icon（嵌入检索栏输入框最左侧） */
+.search-mode-icon-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding-left: 4px;
+  z-index: 1;
+}
+.search-mode-icon-inline + .search-input--engine :deep(.el-input__wrapper) {
+  padding-left: 0;
+}
+.search-mode-icon-inline .search-mode-toggle-btn {
+  width: 26px;
+  height: 26px;
+}
+
+/* 条件区平铺样式（与命中分析一致） */
+.search-meta-row--tiled {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 24px;
+  margin-top: 8px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+.filter-group {
+  display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 4px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: var(--el-fill-color-light);
-  border: 1px dashed var(--el-border-color-lighter);
-}
-.field-stats-label {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
   flex-shrink: 0;
 }
-.field-stats-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-.field-stat-chip {
+.filter-group-label {
   font-size: 12px;
-  padding: 2px 8px;
+  color: var(--el-text-color-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.filter-group-tip {
+  font-size: 12px;
+  cursor: help;
+  color: var(--el-color-info);
+}
+.filter-group-options {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+.filter-option {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  font-size: 12px;
+  line-height: 22px;
   border-radius: 4px;
-  border: 1px solid transparent;
-  background: var(--el-color-info-light-9);
-  color: var(--el-text-color-primary);
+  border: 1px solid var(--el-border-color);
+  background: var(--el-fill-color-blank);
+  color: var(--el-text-color-regular);
   cursor: pointer;
-  font-family: inherit;
-  transition:
-    border-color 0.15s,
-    background 0.15s;
+  user-select: none;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
-.field-stat-chip:hover {
+.filter-option:hover {
   border-color: var(--el-color-primary-light-5);
+  color: var(--el-color-primary);
 }
-.field-stat-chip.is-active {
+.filter-option.is-active {
   border-color: var(--el-color-primary);
   background: var(--el-color-primary-light-9);
-}
-.field-stat-num {
-  font-style: normal;
-  font-weight: 600;
   color: var(--el-color-primary);
-  margin-left: 2px;
+  font-weight: 500;
 }
+.filter-option.is-disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 .search-row {
   display: flex;
   align-items: center;
@@ -5235,6 +5742,38 @@ mark.search-hit {
   align-items: center;
   background: var(--el-fill-color-lighter);
 }
+.tag-stats-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+.stat-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.stat-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 26px;
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--el-text-color-secondary);
+  transition: background 0.15s, color 0.15s;
+}
+.stat-tab:hover {
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-primary);
+}
+.stat-tab.is-active {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-weight: 500;
+}
 .tag-stats-body {
   padding: 8px 12px;
 }
@@ -5281,22 +5820,27 @@ mark.search-hit {
   gap: 4px;
   font-size: 12px;
 }
-.biz-more,
-.biz-add,
-.biz-manage {
+.biz-more {
   cursor: pointer;
   color: var(--el-text-color-secondary);
   margin-left: 4px;
 }
-.biz-more:hover,
-.biz-add:hover,
-.biz-manage:hover {
+.biz-more:hover {
   color: var(--el-color-primary);
 }
 .biz-more-panel {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+.biz-more-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid var(--el-border-color-lighter);
+  margin-top: 4px;
 }
 .tag-setting-body {
   display: flex;
@@ -5317,8 +5861,17 @@ mark.search-hit {
   gap: 8px;
   padding: 0 0 8px;
 }
+.table-toolbar > * {
+  flex-shrink: 0;
+}
+.table-toolbar > :not(.table-toolbar__right) {
+  margin: 0 !important;
+}
 .table-toolbar__right {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .column-setting-icon {
   display: inline-flex;
@@ -5589,8 +6142,30 @@ mark.search-hit {
   color: var(--el-color-primary-light-3);
 }
 
+.segmented-search__select {
+  min-width: 0;
+  width: 100%;
+}
+
 .policy-score-line {
   margin-top: 2px;
+}
+
+.policy-score-tag {
+  cursor: pointer;
+  user-select: none;
+}
+
+.policy-score-tag__content {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.policy-score-tag__icon {
+  flex-shrink: 0;
+  margin-left: 4px;
 }
 
 .policy-info-cell {
@@ -5602,7 +6177,113 @@ mark.search-hit {
 }
 
 .policy-score-line :deep(.el-tag) {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
   max-width: 100%;
+  white-space: nowrap;
+}
+
+.policy-score-line :deep(.el-tag__content) {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.score-report-dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.score-report-dialog__summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: var(--el-fill-color-extra-light);
+}
+
+.score-report-dialog__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.score-report-dialog__desc {
+  margin-top: 6px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.6;
+}
+
+.score-report-dialog__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.score-report-card {
+  padding: 10px 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: var(--el-bg-color);
+}
+
+.score-report-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.score-report-card__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.score-report-card__line {
+  color: var(--el-text-color-regular);
+  line-height: 1.5;
+}
+
+.score-report-card__line--action {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.score-report-card__text {
+  min-width: 0;
+  flex: 1;
+}
+
+.score-report-card__line--action :deep(.el-button) {
+  flex-shrink: 0;
+  min-height: auto;
+  padding: 0;
+  justify-content: flex-end;
+}
+
+.score-report-empty {
+  padding: 18px 16px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.7;
+  border: 1px dashed var(--el-border-color);
+  border-radius: 10px;
+  background: var(--el-fill-color-extra-light);
+}
+
+.score-report-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .optimize-hover-op {
   display: none;
@@ -5632,55 +6313,92 @@ mark.search-hit {
 .optimize-icon:hover {
   color: var(--el-color-warning-dark-2);
 }
+.optimize-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.optimize-dialog :deep(.el-dialog) {
+  max-height: 88vh;
+}
 .optimize-dialog :deep(.el-dialog__body) {
   padding-top: 10px;
+  padding-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 .optimize-dialog__layout {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  min-height: 70vh;
+  min-height: calc(70vh - 8px);
+  max-height: calc(70vh - 8px);
+  overflow: hidden;
 }
-.optimize-dialog__top {
+.optimize-dialog__main {
   display: grid;
-  grid-template-columns: 1fr 1fr 1.3fr;
+  grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
   gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+.optimize-dialog__left {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 2px;
+}
+.optimize-dialog__right {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
 }
 .optimize-panel {
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 8px;
   padding: 10px;
-  min-height: 180px;
   background: var(--el-fill-color-extra-light);
+}
+.optimize-panel--info {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 .optimize-panel--compare {
   background: var(--el-bg-color);
+}
+.optimize-panel--operate {
+  background: var(--el-bg-color);
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .optimize-panel__title {
   font-weight: 600;
   font-size: 13px;
   margin-bottom: 8px;
 }
-.optimize-grid {
+.optimize-panel__title--command {
+  margin-bottom: 0;
+}
+.optimize-panel__sub-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+.optimize-panel__sub-head {
+  margin-top: 10px;
+  margin-bottom: 8px;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.optimize-grid__row {
-  display: grid;
-  grid-template-columns: 92px 1fr;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
-}
-.optimize-grid__k {
-  color: var(--el-text-color-secondary);
-}
-.optimize-grid__v {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex-wrap: wrap;
 }
 .optimize-types {
   display: flex;
@@ -5697,22 +6415,17 @@ mark.search-hit {
   padding: 8px;
 }
 .optimize-actions {
-  margin-top: 10px;
+  margin-top: 4px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
-.optimize-actions__label {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  margin-right: 4px;
-}
 .optimize-compare {
-  max-height: 290px;
-  overflow: auto;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 6px;
+  flex: 1;
+  min-height: 0;
 }
 .optimize-compare__head,
 .optimize-compare__row {
@@ -5746,35 +6459,29 @@ mark.search-hit {
   white-space: nowrap;
 }
 .optimize-origin-actions {
-  margin-top: 8px;
   display: flex;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .optimize-empty {
   font-size: 12px;
   color: var(--el-text-color-secondary);
-  min-height: 120px;
+  min-height: 84px;
   display: flex;
   align-items: center;
   justify-content: center;
 }
-.optimize-dialog__bottom {
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-  padding: 10px;
-  background: var(--el-bg-color);
-}
 .optimize-command-box {
-  margin-top: 6px;
-}
-.optimize-command-box--inline {
-  margin-top: 10px;
+  margin-top: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 .optimize-delete-extra {
-  margin-bottom: 8px;
+  margin-bottom: 4px;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
 }
 .optimize-warn {
@@ -5791,27 +6498,69 @@ mark.search-hit {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
   font-size: 12px;
 }
 .optimize-config-summary {
-  margin-top: 8px;
+  margin-top: 10px;
   padding: 8px;
   border-radius: 6px;
   background: var(--el-fill-color-light);
   font-size: 12px;
   line-height: 1.5;
 }
+.optimize-command-divider {
+  margin: 12px 0 8px;
+}
+.optimize-command-empty {
+  min-height: 340px;
+  border: 1px dashed var(--el-border-color);
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 12px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-extra-light);
+}
 .optimize-dialog__footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+  flex-shrink: 0;
+  padding: 12px 0 0 0;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+@media (max-width: 1200px) {
+  .optimize-dialog__main {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 0.95fr);
+  }
+}
+@media (max-width: 960px) {
+  .optimize-dialog__main {
+    grid-template-columns: 1fr;
+  }
+  .optimize-dialog__right {
+    min-height: 360px;
+  }
+  .optimize-command-empty {
+    min-height: 220px;
+  }
 }
 .optimize-origin-pre {
   margin: 0;
   white-space: pre-wrap;
   font-size: 12px;
   line-height: 1.5;
+}
+.optimize-origin-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 .archive-column-cell .el-table__cell {
   overflow: visible;
@@ -6155,6 +6904,130 @@ mark.search-hit {
 .detail-link { color: var(--el-color-primary); text-decoration: none; }
 .detail-link:hover { text-decoration: underline; }
 .table-empty { padding: 16px; text-align: center; color: var(--el-text-color-placeholder); font-size: 12px; }
+
+/* 表格工具栏-关键字过滤 */
+.table-toolbar__keyword {
+  display: inline-flex;
+  align-items: center;
+}
+.keyword-filter-input {
+  width: 150px;
+}
+
+/* 更多检索条件弹窗表单 */
+.more-search-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0;
+}
+.more-search-form__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.more-search-form__label {
+  flex-shrink: 0;
+  width: 72px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  text-align: right;
+}
+.more-search-form__row > :not(.more-search-form__label) {
+  flex: 1;
+}
+
+/* 多选弹窗 */
+.multi-picker-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 8px 0;
+}
+
+/* 对比分析弹窗 */
+.config-compare-layout {
+  display: flex;
+  gap: 16px;
+  min-height: 360px;
+}
+.config-compare-panel {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--el-border-color);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.config-compare-panel__title {
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--el-fill-color-light);
+  border-bottom: 1px solid var(--el-border-color);
+}
+.config-compare-pre {
+  margin: 0;
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow: auto;
+  max-height: 480px;
+  background: var(--el-fill-color-blank);
+}
+
+/* 配置导入弹窗 */
+.config-import-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 0;
+}
+.config-import-form__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.config-import-form__label {
+  flex-shrink: 0;
+  width: 100px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  text-align: right;
+  line-height: 32px;
+}
+.config-import-form__row > :not(.config-import-form__label) {
+  flex: 1;
+}
+.config-import-upload {
+  flex: 1;
+}
+
+/* 配置下载弹窗 */
+.config-download-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 0;
+}
+.config-download-form__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.config-download-form__label {
+  flex-shrink: 0;
+  width: 100px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  text-align: right;
+}
+.config-download-form__row > :not(.config-download-form__label) {
+  flex: 1;
+}
 </style>
 <style>
 /* 统计区域标签 hover 提示：每类定义单独一行显示 */

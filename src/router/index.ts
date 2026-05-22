@@ -36,6 +36,12 @@ const routes: RouteRecordRaw[] = [
             meta: { title: 'securityPolicy', showSideNav: true },
           },
           {
+            path: 'object-hosting',
+            name: 'policy-analysis-object-hosting',
+            component: () => import('@/pages/PolicyAnalysisObjectHosting.vue'),
+            meta: { title: 'objectHosting', showSideNav: true },
+          },
+          {
             path: 'hit-analysis',
             name: 'policy-analysis-hit-analysis',
             component: () => import('@/pages/PolicyAnalysisHitAnalysis.vue'),
@@ -102,6 +108,24 @@ const routes: RouteRecordRaw[] = [
         meta: { title: 'policyChangeOpen', showSideNav: true },
       },
       {
+        path: 'policy-change/inheritance',
+        name: 'policy-change-inheritance',
+        component: () => import('@/pages/PolicyChangeInheritance.vue'),
+        meta: { title: 'policyChangeInheritance', showSideNav: true },
+      },
+      {
+        path: 'policy-change/network-topology',
+        name: 'policy-change-network-topology',
+        component: () => import('@/pages/PolicyChangeNetworkTopology.vue'),
+        meta: { title: 'policyChangeNetworkTopology', showSideNav: true },
+      },
+      {
+        path: 'policy-change/security-zone-management',
+        name: 'policy-change-security-zone-management',
+        component: () => import('@/pages/PolicyChangeSecurityZoneManagement.vue'),
+        meta: { title: 'policyChangeSecurityZoneManagement', showSideNav: true },
+      },
+      {
         path: 'policy-change/nat-open',
         name: 'policy-change-nat-open',
         component: () => import('@/pages/PolicyChangeNatOpen.vue'),
@@ -112,6 +136,12 @@ const routes: RouteRecordRaw[] = [
         name: 'policy-change-open-detail',
         component: () => import('@/pages/PolicyChangeOpenDetail.vue'),
         meta: { title: 'policyChangeOpenDetail', showSideNav: true },
+      },
+      {
+        path: 'policy-change/open-approval',
+        name: 'policy-change-open-approval',
+        component: () => import('@/pages/PolicyChangeOpenApproval.vue'),
+        meta: { title: 'policyChangeOpenApproval', showSideNav: true },
       },
       {
         path: 'policy-change/modify',

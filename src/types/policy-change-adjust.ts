@@ -15,6 +15,8 @@ export interface AdjustDialogDeviceRow {
   policyName: string;
   src: string;
   dst: string;
+  domainText?: string;
+  appNames?: string[];
   service: string;
   action: string;
   validUntil: string;
@@ -49,4 +51,10 @@ export interface AdjustSavePayload {
   execStatusTag: DeviceExecStatusTag;
   /** 保存后执行时间展示；下发失败清空时为 '' */
   execStatusTime: string;
+  /** 调整页域名配置 */
+  domainText?: string;
+  /** 调整页应用配置 */
+  appNames?: string[];
+  /** 依据域名/应用优先级计算后的目的地址 */
+  effectiveDst?: string;
 }

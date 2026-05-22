@@ -8,6 +8,9 @@ const router = useRouter();
 /** 与路由 name 对应的「选中入口」展示名 */
 const LABEL_BY_NAME: Record<string, string> = {
   'policy-change-open': '策略开通',
+  'policy-change-inheritance': '策略继承',
+  'policy-change-network-topology': '网络拓扑',
+  'policy-change-open-approval': '下发审批',
   'policy-change-nat-open': 'NAT开通',
   'policy-change-open-detail': '策略开通明细',
   'policy-change-recycle': '策略回收',

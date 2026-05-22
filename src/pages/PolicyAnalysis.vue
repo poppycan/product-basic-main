@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, watch, reactive, provide, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, reactive, provide } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { Document, InfoFilled, Setting } from '@element-plus/icons-vue';
+import { ArrowDown, ArrowUp } from '@element-plus/icons-vue';
 import PageHeader from '@/components/PageHeader.vue';
 import PageContent from '@/components/PageContent.vue';
 import PolicyAnalysisHeaderActions from '@/components/PolicyAnalysisHeaderActions.vue';
@@ -12,14 +12,21 @@ import {
   getDefaultSecurityPolicyScoreSettings,
   getSecurityPolicyScoreSettings,
   setSecurityPolicyScoreSettings,
+  SECURITY_POLICY_SCORE_LEVEL_META,
+  SECURITY_POLICY_SCORE_TYPE_META,
 } from '@/api/mock/security-policy';
-import type { SecurityPolicyScoreDimensionKey, SecurityPolicyScoreSettings } from '@/types/security-policy';
+import type {
+  SecurityPolicyScoreLevelKey,
+  SecurityPolicyScoreSettings,
+  SecurityPolicyScoreTypeKey,
+} from '@/types/security-policy';
 
 const route = useRoute();
 const router = useRouter();
 const pageDocVisible = ref(false);
 const pageDocContent = ref('');
 const pageDocLoading = ref(false);
+const pageDocExpandedMap = ref<Record<string, boolean>>({});
 
 const docPath = computed(() => {
   const path = route.path.replace(/^\//, '') || 'policy-analysis';
@@ -28,25 +35,103 @@ const docPath = computed(() => {
 
 const isSecurityPolicy = computed(() => route.path === '/policy-analysis/security-policy');
 const scoreSettingsVisible = ref(false);
-const scoreSeverityVisible = ref(false);
 const scoreSettingsVersion = ref(0);
 const scoreSettingsDraft = reactive<SecurityPolicyScoreSettings>(getSecurityPolicyScoreSettings());
-const severitySettingsDraft = reactive<SecurityPolicyScoreSettings>(getSecurityPolicyScoreSettings());
-const scoreLevelSliderRef = ref<HTMLElement>();
-const draggingThresholdKey = ref<'low' | 'medium' | null>(null);
 
 provide('securityPolicyScoreSettingsVersion', scoreSettingsVersion);
 
-const componentDocEntries = computed(() => {
+const editableScoreLevels = ['veryBad', 'bad', 'normal'] as const satisfies ReadonlyArray<
+  Exclude<SecurityPolicyScoreLevelKey, 'excellent'>
+>;
+const scoreTypeOrder: SecurityPolicyScoreTypeKey[] = [
+  'redundant',
+  'noRoute',
+  'conflict',
+  'hidden',
+  'duplicate',
+  'emptyZone',
+  'emptyObject',
+  'disabled',
+  'expired',
+  'matrixViolation',
+  'highRiskPort',
+  'broadPolicy',
+  'containsAny',
+  'remarkEmpty',
+  'logDisabled',
+  'lowHit',
+  'noHit',
+  'mergeable',
+];
+
+const pageDocTopActions = computed(() => {
   if (!isSecurityPolicy.value) return [];
   return [
     {
       key: 'security-policy-device-tree',
-      label: '设备树（公共组件）',
+      label: '公共组件',
       docUrl: '/docs/components/security-policy-device-tree.md',
+      subDialogTitle: '公共组件',
+    },
+    {
+      key: 'security-policy-prd',
+      label: 'PRD查看',
+      docUrl: '/docs/pages/policy-analysis/security-policy-prd.md',
+      subDialogTitle: 'PRD查看',
+    },
+    {
+      key: 'security-policy-dev-tasks',
+      label: '研发任务清单',
+      docUrl: '/docs/pages/policy-analysis/security-policy-dev-tasks.md',
+      subDialogTitle: '研发任务清单',
     },
   ];
 });
+
+interface PageDocSection {
+  key: string;
+  title: string;
+  content: string;
+}
+
+function parsePageDocSections(markdown: string): PageDocSection[] {
+  const lines = markdown.split(/\r?\n/);
+  const sections: PageDocSection[] = [];
+  let currentTitle = '';
+  let currentContent: string[] = [];
+
+  const pushSection = () => {
+    if (!currentTitle) return;
+    sections.push({
+      key: currentTitle,
+      title: currentTitle,
+      content: currentContent.join('\n').trim(),
+    });
+  };
+
+  for (const line of lines) {
+    if (line.startsWith('## ')) {
+      pushSection();
+      currentTitle = line.replace(/^##\s+/, '').trim();
+      currentContent = [];
+      continue;
+    }
+    if (!currentTitle && line.startsWith('# ')) continue;
+    if (currentTitle) currentContent.push(line);
+  }
+
+  pushSection();
+  return sections;
+}
+
+const pageDocSections = computed(() => parsePageDocSections(pageDocContent.value));
+
+function togglePageDocSection(key: string) {
+  pageDocExpandedMap.value = {
+    ...pageDocExpandedMap.value,
+    [key]: !pageDocExpandedMap.value[key],
+  };
+}
 
 // 页头操作（仅安全策略页显示）
 const addDeviceVisible = ref(false);
@@ -54,202 +139,98 @@ const uploadConfigVisible = ref(false);
 function goOptimizeLog() {
   void router.push('/policy-analysis/optimize-log');
 }
+function goCloseLog() {
+  void router.push('/policy-analysis/close-log');
+}
+function goWhitelist() {
+  void router.push('/policy-analysis/optimize-whitelist');
+}
 function goTagManage() {
   void router.push('/tag-manage');
 }
 
-const scoreDimensionTypeOptions = {
-  quality: [
-    { value: 'redundant', label: '冗余' },
-    { value: 'noRoute', label: '无路由' },
-    { value: 'conflict', label: '冲突' },
-    { value: 'hidden', label: '隐藏' },
-    { value: 'duplicate', label: '重复' },
-    { value: 'emptyZone', label: '空区域' },
-    { value: 'emptyObject', label: '空对象' },
-    { value: 'mergeable', label: '可合并' },
-  ],
-  effectiveness: [
-    { value: 'disabled', label: '已停用' },
-    { value: 'expired', label: '已过期' },
-  ],
-  risk: [
-    { value: 'matrixViolation', label: '矩阵访问违规' },
-    { value: 'highRiskPort', label: '高危端口' },
-    { value: 'broadPolicy', label: '宽泛策略' },
-    { value: 'containsAny', label: '含any策略' },
-    { value: 'remarkEmpty', label: '备注为空' },
-    { value: 'logDisabled', label: '日志未启用' },
-  ],
-} as const;
+const scoreLevelCards = computed(() =>
+  editableScoreLevels.map((key) => ({
+    key,
+    label: SECURITY_POLICY_SCORE_LEVEL_META[key].label,
+    score: SECURITY_POLICY_SCORE_LEVEL_META[key].score,
+    description: SECURITY_POLICY_SCORE_LEVEL_META[key].description,
+    selectedTypes: scoreSettingsDraft[key].selectedTypes,
+  }))
+);
 
-const scoreSeveritySections = [
-  { key: 'quality', label: '策略质量', items: scoreDimensionTypeOptions.quality },
-  { key: 'effectiveness', label: '有效性', items: scoreDimensionTypeOptions.effectiveness },
-  { key: 'risk', label: '风险与合规', items: scoreDimensionTypeOptions.risk },
-  { key: 'lowHit', label: '低命中', items: [{ value: 'lowHit', label: '低命中策略' }] },
-] as const satisfies ReadonlyArray<{
-  key: SecurityPolicyScoreDimensionKey;
-  label: string;
-  items: readonly { value: string; label: string }[];
-}>;
-
-const scoreDimensionLabels: Record<SecurityPolicyScoreDimensionKey, string> = {
-  quality: '策略质量',
-  effectiveness: '有效性',
-  risk: '风险与合规',
-  lowHit: '低命中',
+const scoreMatrixDescriptionMap: Record<SecurityPolicyScoreTypeKey, string> = {
+  matrixViolation: '构成合规违规',
+  highRiskPort: '暴露高风险',
+  conflict: '条件冲突',
+  broadPolicy: '范围过大',
+  containsAny: '授权边界不清',
+  expired: '时间失效',
+  noRoute: '路径异常',
+  hidden: '被上位覆盖',
+  emptyZone: '区域缺失',
+  emptyObject: '对象为空',
+  logDisabled: '审计缺失',
+  noHit: '长期无使用',
+  redundant: '可清理',
+  duplicate: '可合并治理',
+  disabled: '需确认价值',
+  remarkEmpty: '审计信息缺失',
+  lowHit: '低价值',
+  mergeable: '治理优化项',
 };
 
-const scoreLevelThresholdMeta = [
-  { key: 'low', segmentLabel: '低' },
-  { key: 'medium', segmentLabel: '中' },
-] as const;
+const scoreMatrixRows = computed(() =>
+  scoreTypeOrder.map((typeKey) => ({
+    typeKey,
+    label: SECURITY_POLICY_SCORE_TYPE_META[typeKey].label,
+    description: scoreMatrixDescriptionMap[typeKey],
+    selectedLevel:
+      editableScoreLevels.find((levelKey) => scoreSettingsDraft[levelKey].selectedTypes.includes(typeKey)) ?? null,
+  }))
+);
 
-const scoreWeightTotal = computed(() => {
-  const dims = ['quality', 'effectiveness', 'risk', 'lowHit'] as const;
-  return dims.reduce((sum, key) => sum + (scoreSettingsDraft[key].enabled ? Number(scoreSettingsDraft[key].weight || 0) : 0), 0);
-});
-
-const scoreLevelThresholds = computed(() => scoreSettingsDraft.scoreLevelThresholds);
-
-const scoreLevelSegments = computed(() => {
-  const { low, medium } = scoreLevelThresholds.value;
-  return {
-    low,
-    medium,
-    lowStyle: { left: '0%', width: `${low}%` },
-    mediumStyle: { left: `${low}%`, width: `${Math.max(0, medium - low)}%` },
-    highStyle: { left: `${medium}%`, width: `${Math.max(0, 100 - medium)}%` },
-  };
-});
+const excellentLevelMeta = computed(() => SECURITY_POLICY_SCORE_LEVEL_META.excellent);
 
 function copyScoreSettings(target: SecurityPolicyScoreSettings, source: SecurityPolicyScoreSettings) {
-  target.quality.enabled = source.quality.enabled;
-  target.quality.weight = source.quality.weight;
-  target.quality.selectedTypes = [...source.quality.selectedTypes];
-  target.quality.severities = { ...source.quality.severities };
-  target.effectiveness.enabled = source.effectiveness.enabled;
-  target.effectiveness.weight = source.effectiveness.weight;
-  target.effectiveness.selectedTypes = [...source.effectiveness.selectedTypes];
-  target.effectiveness.severities = { ...source.effectiveness.severities };
-  target.risk.enabled = source.risk.enabled;
-  target.risk.weight = source.risk.weight;
-  target.risk.selectedTypes = [...source.risk.selectedTypes];
-  target.risk.severities = { ...source.risk.severities };
-  target.lowHit.enabled = source.lowHit.enabled;
-  target.lowHit.weight = source.lowHit.weight;
-  target.lowHit.selectedTypes = ['lowHit'];
-  target.lowHit.severities = { ...source.lowHit.severities };
-  target.scoreLevelThresholds = { ...source.scoreLevelThresholds };
-}
-
-function copySeveritySettings(target: SecurityPolicyScoreSettings, source: SecurityPolicyScoreSettings) {
-  target.quality.severities = { ...source.quality.severities };
-  target.effectiveness.severities = { ...source.effectiveness.severities };
-  target.risk.severities = { ...source.risk.severities };
-  target.lowHit.severities = { ...source.lowHit.severities };
-}
-
-function normalizeSeverity(value: number | null | undefined) {
-  if (!Number.isFinite(value)) return 0;
-  return Math.min(100, Math.max(0, Math.round(Number(value))));
-}
-
-function formatScoreNumber(value: number) {
-  return Number.isInteger(value) ? String(value) : value.toFixed(1).replace(/\.0$/, '');
-}
-
-function normalizeScoreThresholdValue(value: number) {
-  if (!Number.isFinite(value)) return 0;
-  return Math.min(100, Math.max(0, Math.round(Number(value))));
-}
-
-function getSeverityValue(settings: SecurityPolicyScoreSettings, dimensionKey: SecurityPolicyScoreDimensionKey, typeKey: string) {
-  return settings[dimensionKey].severities[typeKey] ?? 0;
-}
-
-function updateSeverityValue(dimensionKey: SecurityPolicyScoreDimensionKey, typeKey: string, value: number | undefined) {
-  severitySettingsDraft[dimensionKey].severities[typeKey] = normalizeSeverity(value);
-}
-
-function validateSeveritySettings(settings: SecurityPolicyScoreSettings) {
-  for (const section of scoreSeveritySections) {
-    for (const item of section.items) {
-      const severity = settings[section.key].severities[item.value] ?? NaN;
-      if (!Number.isInteger(severity) || severity < 0 || severity > 100) {
-        return `${scoreDimensionLabels[section.key]}-${item.label} 的严重度仅支持0到100的整数`;
-      }
-    }
+  const seen = new Set<SecurityPolicyScoreTypeKey>();
+  for (const key of editableScoreLevels) {
+    const nextSelected = source[key].selectedTypes.filter((typeKey) => {
+      if (seen.has(typeKey)) return false;
+      seen.add(typeKey);
+      return true;
+    });
+    target[key].key = source[key].key;
+    target[key].label = source[key].label;
+    target[key].score = source[key].score;
+    target[key].description = source[key].description;
+    target[key].selectedTypes = [...nextSelected];
   }
-  return '';
 }
 
-const riskFormulaExample = computed(() => {
-  const highRiskPort = getSeverityValue(scoreSettingsDraft, 'risk', 'highRiskPort');
-  const broadPolicy = getSeverityValue(scoreSettingsDraft, 'risk', 'broadPolicy');
-  const penalty = Math.min(100, Math.max(highRiskPort, broadPolicy) + 5);
-  const weight = Number(scoreSettingsDraft.risk.weight || 0);
-  const weightedPenalty = (weight / 100) * penalty;
-  return {
-    highRiskPort,
-    broadPolicy,
-    penalty,
-    weight,
-    weightedPenalty,
-    weightedPenaltyText: formatScoreNumber(weightedPenalty),
-  };
-});
+function isTypeLocked(levelKey: Exclude<SecurityPolicyScoreLevelKey, 'excellent'>, typeKey: SecurityPolicyScoreTypeKey) {
+  return editableScoreLevels.some(
+    (candidate) => candidate !== levelKey && scoreSettingsDraft[candidate].selectedTypes.includes(typeKey)
+  );
+}
 
-const formulaTooltipContent = computed(() => {
-  const example = riskFormulaExample.value;
-  return [
-    '总分满分 100 分，仅对已启用维度参与计算。',
-    '总分 = 100 - Σ(维度占比 × 维度扣分)。',
-    '其中，维度扣分 = min(100, 最高严重度 + 5 × 同维度额外命中数)。',
-    `示例：若同时命中高危端口 ${example.highRiskPort} 和宽泛策略 ${example.broadPolicy}，则该维度扣分为 ${example.penalty}；当风险与合规占比为 ${formatScoreNumber(example.weight)}% 时，该维度最终扣减 ${example.weightedPenaltyText} 分。`,
-    `当总评分小于等于低分点 ${scoreLevelThresholds.value.low} 时，记为低评分策略。`,
-  ].join('\n');
-});
+function toggleTypeLevel(typeKey: SecurityPolicyScoreTypeKey, levelKey: Exclude<SecurityPolicyScoreLevelKey, 'excellent'>) {
+  const currentLevel = editableScoreLevels.find((candidate) =>
+    scoreSettingsDraft[candidate].selectedTypes.includes(typeKey)
+  );
 
-function updateScoreLevelThreshold(key: 'low' | 'medium', value: number) {
-  const nextValue = normalizeScoreThresholdValue(value);
-  const current = scoreSettingsDraft.scoreLevelThresholds;
-  if (key === 'low') {
-    current.low = Math.min(nextValue, current.medium - 1);
+  for (const candidate of editableScoreLevels) {
+    scoreSettingsDraft[candidate].selectedTypes = scoreSettingsDraft[candidate].selectedTypes.filter(
+      (selectedTypeKey) => selectedTypeKey !== typeKey
+    );
+  }
+
+  if (currentLevel === levelKey) {
     return;
   }
-  current.medium = Math.max(nextValue, current.low + 1);
-}
 
-function getSliderScoreByPointer(clientX: number) {
-  const rect = scoreLevelSliderRef.value?.getBoundingClientRect();
-  if (!rect || rect.width <= 0) return 0;
-  const percent = ((clientX - rect.left) / rect.width) * 100;
-  return normalizeScoreThresholdValue(percent);
+  scoreSettingsDraft[levelKey].selectedTypes = [...scoreSettingsDraft[levelKey].selectedTypes, typeKey];
 }
-
-function onScoreThresholdPointerMove(event: MouseEvent) {
-  if (!draggingThresholdKey.value) return;
-  updateScoreLevelThreshold(draggingThresholdKey.value, getSliderScoreByPointer(event.clientX));
-}
-
-function stopScoreThresholdDrag() {
-  draggingThresholdKey.value = null;
-  window.removeEventListener('mousemove', onScoreThresholdPointerMove);
-  window.removeEventListener('mouseup', stopScoreThresholdDrag);
-}
-
-function startScoreThresholdDrag(key: 'low' | 'medium', event: MouseEvent) {
-  draggingThresholdKey.value = key;
-  updateScoreLevelThreshold(key, getSliderScoreByPointer(event.clientX));
-  window.addEventListener('mousemove', onScoreThresholdPointerMove);
-  window.addEventListener('mouseup', stopScoreThresholdDrag);
-}
-
-onBeforeUnmount(() => {
-  stopScoreThresholdDrag();
-});
 
 function syncScoreSettingsDraft() {
   copyScoreSettings(scoreSettingsDraft, getSecurityPolicyScoreSettings());
@@ -264,49 +245,11 @@ function restoreDefaultScoreSettings() {
   copyScoreSettings(scoreSettingsDraft, getDefaultSecurityPolicyScoreSettings());
 }
 
-function openSeveritySettings() {
-  copyScoreSettings(severitySettingsDraft, scoreSettingsDraft);
-  scoreSeverityVisible.value = true;
-}
-
-function restoreDefaultSeveritySettings() {
-  copySeveritySettings(severitySettingsDraft, getDefaultSecurityPolicyScoreSettings());
-}
-
-function saveSeveritySettings() {
-  const error = validateSeveritySettings(severitySettingsDraft);
-  if (error) {
-    ElMessage.warning(error);
-    return;
-  }
-  copySeveritySettings(scoreSettingsDraft, severitySettingsDraft);
-  scoreSeverityVisible.value = false;
-  ElMessage.success('严重度设置已应用到当前评分草稿');
-}
-
 function validateScoreSettings() {
-  const dimensions = [
-    { key: 'quality', label: '策略质量' },
-    { key: 'effectiveness', label: '有效性' },
-    { key: 'risk', label: '风险与合规' },
-    { key: 'lowHit', label: '低命中' },
-  ] as const;
-  const enabledDimensions = dimensions.filter(({ key }) => scoreSettingsDraft[key].enabled);
-  if (!enabledDimensions.length) return '请至少启用一个评分维度';
-  if (scoreWeightTotal.value !== 100) return '已启用维度占比总和必须等于100';
-  for (const { key, label } of enabledDimensions) {
-    if (Number(scoreSettingsDraft[key].weight) <= 0) return `${label}占比必须大于0`;
-    if (key !== 'lowHit' && !scoreSettingsDraft[key].selectedTypes.length) return `请选择${label}的统计类型`;
-  }
-  const { low, medium, high } = scoreSettingsDraft.scoreLevelThresholds;
-  if (![low, medium, high].every((value) => Number.isInteger(value) && value >= 0 && value <= 100)) {
-    return '评分等级阈值仅支持0到100的整数';
-  }
-  if (!(low < medium)) {
-    return '评分等级阈值必须满足 低 < 中';
-  }
-  const severityError = validateSeveritySettings(scoreSettingsDraft);
-  if (severityError) return severityError;
+  const duplicate = editableScoreLevels.flatMap((levelKey) =>
+    scoreSettingsDraft[levelKey].selectedTypes.filter((typeKey) => isTypeLocked(levelKey, typeKey))
+  )[0];
+  if (duplicate) return `${SECURITY_POLICY_SCORE_TYPE_META[duplicate].label} 已分配到其它等级，请调整后再保存`;
   return '';
 }
 
@@ -317,18 +260,19 @@ function saveScoreSettings() {
     return;
   }
   setSecurityPolicyScoreSettings({
-    quality: { ...scoreSettingsDraft.quality, selectedTypes: [...scoreSettingsDraft.quality.selectedTypes], severities: { ...scoreSettingsDraft.quality.severities } },
-    effectiveness: { ...scoreSettingsDraft.effectiveness, selectedTypes: [...scoreSettingsDraft.effectiveness.selectedTypes], severities: { ...scoreSettingsDraft.effectiveness.severities } },
-    risk: { ...scoreSettingsDraft.risk, selectedTypes: [...scoreSettingsDraft.risk.selectedTypes], severities: { ...scoreSettingsDraft.risk.severities } },
-    lowHit: { ...scoreSettingsDraft.lowHit, selectedTypes: ['lowHit'], severities: { ...scoreSettingsDraft.lowHit.severities } },
-    scoreLevelThresholds: { ...scoreSettingsDraft.scoreLevelThresholds },
+    veryBad: { ...scoreSettingsDraft.veryBad, selectedTypes: [...scoreSettingsDraft.veryBad.selectedTypes] },
+    bad: { ...scoreSettingsDraft.bad, selectedTypes: [...scoreSettingsDraft.bad.selectedTypes] },
+    normal: { ...scoreSettingsDraft.normal, selectedTypes: [...scoreSettingsDraft.normal.selectedTypes] },
   });
   scoreSettingsVersion.value += 1;
   scoreSettingsVisible.value = false;
   ElMessage.success('评分设置已生效');
 }
 
-function handlePageConfigCommand(command: string | number | object) {
+function handlePageManageCommand(command: string | number | object) {
+  if (command === 'optimize-log') goOptimizeLog();
+  if (command === 'close-log') goCloseLog();
+  if (command === 'optimize-whitelist') goWhitelist();
   if (command === 'score-settings') openScoreSettings();
   if (command === 'tag-manage') goTagManage();
 }
@@ -347,6 +291,7 @@ async function loadPageDoc() {
 }
 
 function openPageDoc() {
+  pageDocExpandedMap.value = {};
   pageDocVisible.value = true;
 }
 
@@ -356,6 +301,14 @@ watch(pageDocVisible, (visible) => {
 watch(docPath, () => {
   if (pageDocVisible.value) loadPageDoc();
 });
+watch(pageDocSections, (sections) => {
+  if (!sections.length) return;
+  const nextMap: Record<string, boolean> = {};
+  for (const section of sections) {
+    nextMap[section.key] = pageDocExpandedMap.value[section.key] ?? true;
+  }
+  pageDocExpandedMap.value = nextMap;
+});
 </script>
 
 <template>
@@ -364,11 +317,13 @@ watch(docPath, () => {
       <template #actions>
         <PolicyAnalysisHeaderActions />
         <div v-if="isSecurityPolicy" class="policy-analysis__header-ops">
-          <ElButton size="small" :icon="Document" @click="goOptimizeLog">优化日志</ElButton>
-          <ElDropdown trigger="click" @command="handlePageConfigCommand">
-            <ElButton size="small">页面配置</ElButton>
+          <ElDropdown trigger="click" @command="handlePageManageCommand">
+            <ElButton size="small">页面管理</ElButton>
             <template #dropdown>
               <ElDropdownMenu>
+                <ElDropdownItem command="optimize-log">优化日志</ElDropdownItem>
+                <ElDropdownItem command="close-log">关闭日志</ElDropdownItem>
+                <ElDropdownItem command="optimize-whitelist">优化加白名单</ElDropdownItem>
                 <ElDropdownItem command="tag-manage">标签管理</ElDropdownItem>
                 <ElDropdownItem command="score-settings">评分设置</ElDropdownItem>
               </ElDropdownMenu>
@@ -384,25 +339,40 @@ watch(docPath, () => {
       width="640px"
       class="page-doc-dialog"
     >
-      <div v-if="componentDocEntries.length" class="page-doc-component-bar">
-        <div class="page-doc-component-title">公共组件说明</div>
-        <div class="page-doc-component-list">
-          <div
-            v-for="entry in componentDocEntries"
-            :key="entry.key"
-            class="page-doc-component-item"
-          >
-            <span class="page-doc-component-label">{{ entry.label }}</span>
-            <DialogPrototypeDoc
-              :doc-url="entry.docUrl"
-              business-short-name="安全策略"
-              sub-dialog-title="公共组件说明"
-            />
-          </div>
-        </div>
+      <div v-if="pageDocTopActions.length" class="page-doc-top-actions">
+        <DialogPrototypeDoc
+          v-for="entry in pageDocTopActions"
+          :key="entry.key"
+          :doc-url="entry.docUrl"
+          :button-text="entry.label"
+          :circle="false"
+          :tooltip-text="entry.label"
+          business-short-name="安全策略"
+          :sub-dialog-title="entry.subDialogTitle"
+        />
       </div>
       <div v-loading="pageDocLoading" class="page-doc-body">
-        <pre class="page-doc-markdown">{{ pageDocContent }}</pre>
+        <template v-if="pageDocSections.length">
+          <section
+            v-for="section in pageDocSections"
+            :key="section.key"
+            class="page-doc-section"
+          >
+            <button
+              type="button"
+              class="page-doc-section__header"
+              @click="togglePageDocSection(section.key)"
+            >
+              <span class="page-doc-section__title">{{ section.title }}</span>
+              <ElIcon class="page-doc-section__arrow">
+                <ArrowUp v-if="pageDocExpandedMap[section.key]" />
+                <ArrowDown v-else />
+              </ElIcon>
+            </button>
+            <pre v-show="pageDocExpandedMap[section.key]" class="page-doc-section__content">{{ section.content }}</pre>
+          </section>
+        </template>
+        <pre v-else class="page-doc-markdown">{{ pageDocContent }}</pre>
       </div>
     </ElDialog>
 
@@ -411,7 +381,7 @@ watch(docPath, () => {
     </PageContent>
   </section>
 
-  <ElDialog v-model="scoreSettingsVisible" width="640px">
+  <ElDialog v-model="scoreSettingsVisible" width="860px">
     <template #header="{ titleId, titleClass }">
       <div class="dialog-title-with-doc">
         <span :id="titleId" :class="titleClass">评分设置</span>
@@ -419,141 +389,42 @@ watch(docPath, () => {
       </div>
     </template>
     <div class="score-settings-dialog">
-      <div class="score-settings-summary">
-        <div class="score-settings-summary__item">
-          <span>维度占比总和</span>
-          <ElTag :type="scoreWeightTotal === 100 ? 'success' : 'danger'">{{ scoreWeightTotal }}%</ElTag>
-        </div>
-        <div class="score-settings-summary__item score-settings-summary__item--formula">
-          <ElTooltip
-            :content="formulaTooltipContent"
-            placement="top"
-            popper-class="score-settings-formula-tooltip"
+      <div class="score-settings-matrix">
+        <div class="score-settings-matrix__header score-settings-matrix__row">
+          <span class="score-settings-matrix__type">类型</span>
+          <span
+            v-for="card in scoreLevelCards"
+            :key="`header-${card.key}`"
+            class="score-settings-matrix__level"
           >
-            <ElIcon class="score-settings-tip"><InfoFilled /></ElIcon>
-          </ElTooltip>
-          <ElTooltip content="严重度设置" placement="top">
-            <ElIcon class="score-settings-tip" @click="openSeveritySettings"><Setting /></ElIcon>
-          </ElTooltip>
+            <span class="score-settings-matrix__level-title">{{ card.label }}</span>
+            <ElTag :type="SECURITY_POLICY_SCORE_LEVEL_META[card.key].color" size="small">{{ card.score }}分</ElTag>
+          </span>
+          <span class="score-settings-matrix__desc">说明/建议</span>
         </div>
-      </div>
 
-      <div class="score-settings-card">
-        <div class="score-settings-card__header">
-          <ElCheckbox v-model="scoreSettingsDraft.quality.enabled">策略质量</ElCheckbox>
-          <div class="score-settings-card__weight">
-            <span>占比</span>
-            <ElInputNumber v-model="scoreSettingsDraft.quality.weight" :min="0" :max="100" :disabled="!scoreSettingsDraft.quality.enabled" />
-            <span>%</span>
-          </div>
-        </div>
-        <ElCheckboxGroup v-model="scoreSettingsDraft.quality.selectedTypes" :disabled="!scoreSettingsDraft.quality.enabled" class="score-settings-types">
-          <ElCheckbox v-for="item in scoreDimensionTypeOptions.quality" :key="item.value" :label="item.value">{{ item.label }}</ElCheckbox>
-        </ElCheckboxGroup>
-      </div>
-
-      <div class="score-settings-card">
-        <div class="score-settings-card__header">
-          <ElCheckbox v-model="scoreSettingsDraft.effectiveness.enabled">有效性</ElCheckbox>
-          <div class="score-settings-card__weight">
-            <span>占比</span>
-            <ElInputNumber v-model="scoreSettingsDraft.effectiveness.weight" :min="0" :max="100" :disabled="!scoreSettingsDraft.effectiveness.enabled" />
-            <span>%</span>
-          </div>
-        </div>
-        <ElCheckboxGroup v-model="scoreSettingsDraft.effectiveness.selectedTypes" :disabled="!scoreSettingsDraft.effectiveness.enabled" class="score-settings-types">
-          <ElCheckbox v-for="item in scoreDimensionTypeOptions.effectiveness" :key="item.value" :label="item.value">{{ item.label }}</ElCheckbox>
-        </ElCheckboxGroup>
-      </div>
-
-      <div class="score-settings-card">
-        <div class="score-settings-card__header">
-          <ElCheckbox v-model="scoreSettingsDraft.risk.enabled">风险与合规</ElCheckbox>
-          <div class="score-settings-card__weight">
-            <span>占比</span>
-            <ElInputNumber v-model="scoreSettingsDraft.risk.weight" :min="0" :max="100" :disabled="!scoreSettingsDraft.risk.enabled" />
-            <span>%</span>
-          </div>
-        </div>
-        <ElCheckboxGroup v-model="scoreSettingsDraft.risk.selectedTypes" :disabled="!scoreSettingsDraft.risk.enabled" class="score-settings-types">
-          <ElCheckbox v-for="item in scoreDimensionTypeOptions.risk" :key="item.value" :label="item.value">{{ item.label }}</ElCheckbox>
-        </ElCheckboxGroup>
-      </div>
-
-      <div class="score-settings-card">
-        <div class="score-settings-card__header">
-          <ElCheckbox v-model="scoreSettingsDraft.lowHit.enabled">低命中</ElCheckbox>
-          <div class="score-settings-card__weight">
-            <span>占比</span>
-            <ElInputNumber v-model="scoreSettingsDraft.lowHit.weight" :min="0" :max="100" :disabled="!scoreSettingsDraft.lowHit.enabled" />
-            <span>%</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="score-settings-threshold">
-        <span class="score-settings-threshold__label">评分等级</span>
-        <div class="score-level-slider" ref="scoreLevelSliderRef">
-          <div class="score-level-slider__rail"></div>
-          <div class="score-level-slider__segment score-level-slider__segment--low" :style="scoreLevelSegments.lowStyle">
-            <span class="score-level-slider__segment-text">低</span>
-          </div>
-          <div class="score-level-slider__segment score-level-slider__segment--medium" :style="scoreLevelSegments.mediumStyle">
-            <span class="score-level-slider__segment-text">中</span>
-          </div>
-          <div class="score-level-slider__segment score-level-slider__segment--high" :style="scoreLevelSegments.highStyle">
-            <span class="score-level-slider__segment-text">高</span>
-          </div>
-          <button
-            v-for="item in scoreLevelThresholdMeta"
-            :key="item.key"
-            type="button"
-            class="score-level-slider__thumb"
-            :class="`score-level-slider__thumb--${item.key}`"
-            :style="{ left: `${scoreSettingsDraft.scoreLevelThresholds[item.key]}%` }"
-            @mousedown.prevent="startScoreThresholdDrag(item.key, $event)"
+        <div class="score-settings-matrix__body">
+          <div
+            v-for="row in scoreMatrixRows"
+            :key="row.typeKey"
+            class="score-settings-matrix__row"
           >
-            <span class="score-level-slider__thumb-label">{{ scoreSettingsDraft.scoreLevelThresholds[item.key] }}</span>
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <template #footer>
-      <div class="score-settings-footer">
-        <ElButton @click="restoreDefaultScoreSettings">恢复默认</ElButton>
-        <ElButton @click="scoreSettingsVisible = false">取消</ElButton>
-        <ElButton type="primary" @click="saveScoreSettings">保存</ElButton>
-      </div>
-    </template>
-  </ElDialog>
-
-  <ElDialog v-model="scoreSeverityVisible" width="640px" append-to-body>
-    <template #header="{ titleId, titleClass }">
-      <div class="dialog-title-with-doc">
-        <span :id="titleId" :class="titleClass">严重度设置</span>
-        <DialogPrototypeDoc
-          doc-key="policy-analysis-security-policy-severity-settings"
-          business-short-name="安全策略"
-          sub-dialog-title="严重度设置说明"
-        />
-      </div>
-    </template>
-    <div class="score-severity-dialog">
-      <div v-for="section in scoreSeveritySections" :key="section.key" class="score-severity-card">
-        <div class="score-severity-card__title">{{ section.label }}</div>
-        <div class="score-severity-grid">
-          <div v-for="item in section.items" :key="`${section.key}-${item.value}`" class="score-severity-row">
-            <span class="score-severity-row__label">{{ item.label }}</span>
-            <div class="score-severity-row__control">
-              <ElInputNumber
-                :model-value="getSeverityValue(severitySettingsDraft, section.key, item.value)"
-                :min="0"
-                :max="100"
-                @update:model-value="updateSeverityValue(section.key, item.value, $event)"
-              />
-              <span>分</span>
-            </div>
+            <span class="score-settings-matrix__type">{{ row.label }}</span>
+            <span
+              v-for="card in scoreLevelCards"
+              :key="`${row.typeKey}-${card.key}`"
+              class="score-settings-matrix__level"
+            >
+              <button
+                type="button"
+                class="score-settings-matrix__cell-btn"
+                :class="{ 'is-active': row.selectedLevel === card.key }"
+                @click="toggleTypeLevel(row.typeKey, card.key)"
+              >
+                <span class="score-settings-matrix__dot" />
+              </button>
+            </span>
+            <span class="score-settings-matrix__desc">{{ row.description }}</span>
           </div>
         </div>
       </div>
@@ -561,9 +432,14 @@ watch(docPath, () => {
 
     <template #footer>
       <div class="score-settings-footer">
-        <ElButton @click="restoreDefaultSeveritySettings">恢复默认</ElButton>
-        <ElButton @click="scoreSeverityVisible = false">取消</ElButton>
-        <ElButton type="primary" @click="saveSeveritySettings">保存</ElButton>
+        <div class="score-settings-footer__note">
+          {{ excellentLevelMeta.label }} {{ excellentLevelMeta.score }}分为系统自动兜底；未命中任何已定义问题项，或暂未纳入分级的类型，默认回显为{{ excellentLevelMeta.label }}。
+        </div>
+        <div class="score-settings-footer__actions">
+          <ElButton size="small" @click="restoreDefaultScoreSettings">恢复默认</ElButton>
+          <ElButton size="small" @click="scoreSettingsVisible = false">取消</ElButton>
+          <ElButton size="small" type="primary" @click="saveScoreSettings">保存</ElButton>
+        </div>
       </div>
     </template>
   </ElDialog>
@@ -610,240 +486,132 @@ watch(docPath, () => {
 .score-settings-dialog {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-}
-
-.score-settings-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 10px 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-  background: var(--el-fill-color-extra-light);
-}
-
-.score-settings-summary__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.score-settings-summary__item--formula {
-  margin-left: auto;
-}
-
-.score-settings-tip {
-  color: var(--el-color-info);
-  cursor: pointer;
-}
-
-.score-settings-card {
-  display: flex;
-  flex-direction: column;
   gap: 10px;
-  padding: 12px;
+}
+
+.score-settings-matrix {
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 8px;
-}
-
-.score-settings-card__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.score-settings-card__weight {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.score-settings-types {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.score-settings-types :deep(.el-checkbox) {
-  width: calc(25% - 9px);
-  margin-right: 0;
-}
-
-.score-settings-threshold {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px;
-  font-size: 13px;
-  color: var(--el-text-color-regular);
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-}
-
-.score-settings-threshold__label {
-  flex: 0 0 auto;
-  min-width: 52px;
-  line-height: 32px;
-  white-space: nowrap;
-}
-
-.score-level-slider {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  padding: 26px 4px 6px;
-}
-
-.score-level-slider__rail {
-  position: relative;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--el-fill-color-dark);
-}
-
-.score-level-slider__segment {
-  position: absolute;
-  top: 26px;
-  height: 8px;
-  border-radius: 999px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   overflow: hidden;
 }
 
-.score-level-slider__segment--low {
-  background: #ef4444;
-}
-
-.score-level-slider__segment--medium {
-  background: #f59e0b;
-}
-
-.score-level-slider__segment--high {
-  background: #22c55e;
-}
-
-.score-level-slider__segment-text {
-  font-size: 12px;
-  line-height: 1;
-  color: rgb(255 255 255 / 0.95);
-  pointer-events: none;
-  user-select: none;
-}
-
-.score-level-slider__thumb {
-  position: absolute;
-  top: 30px;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 2px solid #fff;
-  border-radius: 999px;
-  box-shadow: 0 0 0 1px var(--el-border-color), 0 4px 10px rgb(15 23 42 / 0.12);
-  transform: translate(-50%, -50%);
-  cursor: grab;
-}
-
-.score-level-slider__thumb--low {
-  background: #ef4444;
-}
-
-.score-level-slider__thumb--medium {
-  background: #f59e0b;
-}
-
-.score-level-slider__thumb:active {
-  cursor: grabbing;
-}
-
-.score-level-slider__thumb-label {
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 8px);
-  transform: translateX(-50%);
-  min-width: 44px;
-  padding: 2px 6px;
-  font-size: 12px;
-  line-height: 1.5;
+.score-settings-matrix__header {
+  background: var(--el-fill-color-extra-light);
+  font-weight: 600;
   color: var(--el-text-color-primary);
-  background: #fff;
-  border: 1px solid var(--el-border-color-lighter);
+}
+
+.score-settings-matrix__body {
+  overflow: visible;
+}
+
+.score-settings-matrix__row {
+  display: grid;
+  grid-template-columns: minmax(92px, 1fr) repeat(3, 72px) minmax(120px, 1fr);
+  gap: 8px;
+  align-items: center;
+  padding: 8px 8px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.score-settings-matrix__body .score-settings-matrix__row:last-child {
+  border-bottom: none;
+}
+
+.score-settings-matrix__type {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--el-text-color-primary);
+}
+
+.score-settings-matrix__level {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.score-settings-matrix__level-title {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.score-settings-matrix__cell-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid var(--el-border-color);
   border-radius: 999px;
+  background: var(--el-bg-color);
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.score-settings-matrix__cell-btn:hover {
+  border-color: var(--el-color-primary-light-5);
+  background: var(--el-color-primary-light-9);
+}
+
+.score-settings-matrix__cell-btn.is-active {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+
+.score-settings-matrix__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  border: 1px solid var(--el-border-color);
+  background: transparent;
+}
+
+.score-settings-matrix__cell-btn.is-active .score-settings-matrix__dot {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary);
+}
+
+.score-settings-matrix__desc {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--el-text-color-secondary);
   white-space: nowrap;
 }
 
 @media (max-width: 640px) {
-  .score-settings-threshold {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .score-settings-threshold__label {
-    min-width: auto;
-    line-height: 1.5;
-  }
-
-  .score-level-slider {
-    width: 100%;
+  .score-settings-matrix__row {
+    grid-template-columns: minmax(76px, 1fr) repeat(3, 52px) minmax(100px, 1fr);
+    gap: 6px;
+    padding: 8px 6px;
   }
 }
 
 .score-settings-footer {
   display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.score-settings-footer__note {
+  flex: 1;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+  text-align: left;
+}
+
+.score-settings-footer__actions {
+  display: flex;
   justify-content: flex-end;
   gap: 8px;
 }
 
-.score-severity-dialog {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.score-severity-card {
-  padding: 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-}
-
-.score-severity-card__title {
-  margin-bottom: 12px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.score-severity-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 16px;
-}
-
-.score-severity-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.score-severity-row__label {
-  flex: 0 0 4em;
-  font-size: 13px;
-  line-height: 1.4;
-  color: var(--el-text-color-primary);
-  text-align: right;
-  white-space: normal;
-  word-break: break-all;
-}
-
-.score-severity-row__control {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+.score-settings-footer__actions :deep(.el-button) {
+  min-height: 28px;
+  padding: 5px 12px;
 }
 
 .dialog-title-with-doc {
@@ -854,43 +622,58 @@ watch(docPath, () => {
 </style>
 
 <style>
-.score-settings-formula-tooltip {
-  max-width: min(320px, calc(100vw - 48px));
-  white-space: pre-line;
-  word-break: break-word;
-  line-height: 1.6;
-}
-
 .page-doc-dialog .page-doc-body {
   min-height: 120px;
   max-height: 70vh;
   overflow: auto;
 }
-.page-doc-dialog .page-doc-component-bar {
+.page-doc-dialog .page-doc-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-bottom: 12px;
   padding: 10px 12px;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 8px;
   background: var(--el-fill-color-extra-light);
 }
-.page-doc-dialog .page-doc-component-title {
-  margin-bottom: 8px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+.page-doc-dialog .page-doc-section {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  overflow: hidden;
 }
-.page-doc-dialog .page-doc-component-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.page-doc-dialog .page-doc-section + .page-doc-section {
+  margin-top: 10px;
 }
-.page-doc-dialog .page-doc-component-item {
+.page-doc-dialog .page-doc-section__header {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-.page-doc-dialog .page-doc-component-label {
-  font-size: 13px;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 0;
+  background: var(--el-fill-color-extra-light);
   color: var(--el-text-color-primary);
+  cursor: pointer;
+  text-align: left;
+}
+.page-doc-dialog .page-doc-section__title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.page-doc-dialog .page-doc-section__arrow {
+  flex-shrink: 0;
+}
+.page-doc-dialog .page-doc-section__content {
+  margin: 0;
+  padding: 12px 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--el-font-family);
+  font-size: 13px;
+  line-height: 1.7;
 }
 .page-doc-dialog .page-doc-markdown {
   margin: 0;

@@ -66,12 +66,14 @@ export type MatchMode = 'fullInclude' | 'exclude' | 'equal' | 'partial';
 
 /** 普通检索：检索对象（与 UI「更多检索条件」一致） */
 export type NormalSearchTarget =
+  | 'fixed_quad'
   | 'ip_port'
   | 'dstip_dstport'
   | 'src_dst_dstport'
   | 'id'
   | 'name'
   | 'desc'
+  | 'scoreLevel'
   | 'optimizeType'
   | 'srcZone'
   | 'dstZone'
@@ -79,32 +81,70 @@ export type NormalSearchTarget =
   | 'status'
   | 'priority';
 
+/** 「更多检索条件」弹窗确定后生效的附加筛选（不含检索栏固定四段） */
+export interface SecurityPolicyExtraFilters {
+  policyId?: string;
+  policyName?: string;
+  scoreLevelLabel?: string;
+  priority?: string;
+  srcZones?: string[];
+  dstZones?: string[];
+  srcObjects?: string[];
+  dstObjects?: string[];
+  serviceObjects?: string[];
+  action?: '' | 'allow' | 'deny';
+  optimizeType?: string;
+  status?: '' | 'enabled' | 'disabled';
+  archive?: string;
+}
+
 /** 普通检索：比较运算符（仅 IP/端口/优先级/ID 类检索对象生效） */
 export type NormalCompareOp = '>' | '<' | '=' | '>=' | '<=' | '';
 
-export type SecurityPolicyScoreDimensionKey = 'quality' | 'effectiveness' | 'risk' | 'lowHit';
+export type SecurityPolicyScoreLevelKey = 'veryBad' | 'bad' | 'normal' | 'excellent';
 
-export type SecurityPolicySeverityMap = Record<string, number>;
+export type SecurityPolicyScoreTypeKey =
+  | 'redundant'
+  | 'noRoute'
+  | 'conflict'
+  | 'hidden'
+  | 'duplicate'
+  | 'emptyZone'
+  | 'emptyObject'
+  | 'disabled'
+  | 'expired'
+  | 'matrixViolation'
+  | 'highRiskPort'
+  | 'broadPolicy'
+  | 'containsAny'
+  | 'remarkEmpty'
+  | 'logDisabled'
+  | 'lowHit'
+  | 'noHit'
+  | 'mergeable';
 
-export interface SecurityPolicyScoreDimensionSettings {
-  enabled: boolean;
-  weight: number;
-  selectedTypes: string[];
-  severities: SecurityPolicySeverityMap;
-}
-
-export interface SecurityPolicyScoreLevelThresholds {
-  low: number;
-  medium: number;
-  high: number;
+export interface SecurityPolicyScoreLevelSetting {
+  key: Exclude<SecurityPolicyScoreLevelKey, 'excellent'>;
+  label: string;
+  score: number;
+  description: string;
+  selectedTypes: SecurityPolicyScoreTypeKey[];
 }
 
 export interface SecurityPolicyScoreSettings {
-  quality: SecurityPolicyScoreDimensionSettings;
-  effectiveness: SecurityPolicyScoreDimensionSettings;
-  risk: SecurityPolicyScoreDimensionSettings;
-  lowHit: SecurityPolicyScoreDimensionSettings;
-  scoreLevelThresholds: SecurityPolicyScoreLevelThresholds;
+  veryBad: SecurityPolicyScoreLevelSetting;
+  bad: SecurityPolicyScoreLevelSetting;
+  normal: SecurityPolicyScoreLevelSetting;
+}
+
+export interface SecurityPolicyScoreReportItem {
+  typeKey: SecurityPolicyScoreTypeKey;
+  typeLabel: string;
+  levelKey: SecurityPolicyScoreLevelKey;
+  levelLabel: string;
+  score: number;
+  description: string;
+  suggestion: string;
 }
 
 /** 检索条件 */
@@ -121,6 +161,8 @@ export interface SearchParams {
   normalKeyword?: string;
   /** 普通检索：比较运算符 */
   normalCompareOp?: NormalCompareOp;
+  /** 更多弹窗：附加字段筛选（点确定后写入） */
+  extraFilters?: SecurityPolicyExtraFilters;
   /** 当前检索模式（用于收藏回显） */
   searchMode?: 'normal' | 'advanced';
   policyNameOrId?: string;
@@ -135,9 +177,9 @@ export interface SearchParams {
   tagFilters: TagFilterItem[];
 }
 
-/** 标签过滤项（生命周期/质量/风险与合规/业务） */
+/** 标签过滤项（生命周期/质量/风险与合规/业务/策略组） */
 export interface TagFilterItem {
-  category: 'lifecycle' | 'quality' | 'risk' | 'business';
+  category: 'lifecycle' | 'statusAttr' | 'quality' | 'risk' | 'business' | 'policyGroup';
   key: string;
   label: string;
 }
@@ -177,6 +219,8 @@ export interface PolicyRow {
   snatSourceIps?: string[];
   dnatDest?: string;
   lines: string[];
+  /** 策略组标签（从配置读取） */
+  policyGroupTitle?: string;
   /** 档案：业务员系统｜用途｜申请人｜负责人｜工单号｜执行人/日期，空则计入档案缺失 */
   archive?: string;
   remark: string;
@@ -189,15 +233,24 @@ export interface PolicyRow {
   /** 首次命中时间（策略明细弹窗展示） */
   hitFirstTime?: string;
   hitLastTime: string;
+  /** 策略命中率（百分比） */
+  hitPolicyRate?: number;
+  /** 源命中率（百分比） */
+  hitSrcRate?: number;
+  /** 目的命中率（百分比） */
+  hitDstRate?: number;
+  /** 服务命中率（百分比） */
+  hitSvcRate?: number;
   tags: string[];
   lifecycleFlags: string[];
   qualityFlags: string[];
   riskFlags?: string[];
   containsAny: boolean;
   score?: number;
-  lowScoreFlag?: boolean;
-  scoreLevel?: 'healthy' | 'attention' | 'low';
-  scoreMatchedTypes?: string[];
+  scoreLevel?: SecurityPolicyScoreLevelKey;
+  scoreLevelLabel?: string;
+  scoreMatchedTypes?: SecurityPolicyScoreTypeKey[];
+  scoreReportItems?: SecurityPolicyScoreReportItem[];
 }
 
 /** 标签统计（生命周期 / 质量 / 风险与合规 / 业务） */

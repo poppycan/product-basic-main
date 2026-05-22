@@ -4,6 +4,8 @@
 - policy-analysis/security-policy
 - policy-analysis/hit-analysis
 - policy-change/open
+- policy-change/inheritance
+- policy-change/open-approval
 - policy-change/nat-open
 - policy-change/open-detail
 - policy-change/modify

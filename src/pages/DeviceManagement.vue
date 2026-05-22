@@ -390,16 +390,17 @@ function submitImport() {
 
 const batchVisible = ref(false);
 const batchSelectedDeviceIds = ref<string[]>([]);
+type ToggleValue = '' | 'enabled' | 'disabled';
 const batchForm = reactive({
   groupId: '',
   status: '' as '' | 'enabled' | 'disabled',
   fetchMethod: '' as '' | DeviceRow['fetchMethod'],
-  enabledFeatures: [] as string[],
   deviceLocation: '' as '' | DeviceRow['deviceLocation'],
-  dnatMatchMode: '' as '' | DeviceRow['dnatMatchMode'],
-  relatedLink: '',
+  complianceAnalysis: '' as ToggleValue,
+  deviceBackup: '' as ToggleValue,
+  policyAnalysis: '' as ToggleValue,
+  pathCalculation: '' as ToggleValue,
   topologyGroupId: '',
-  remark: '',
   account: '',
   collectUnit: '' as '' | 'minute' | 'hour' | 'day',
   collectTimes: null as number | null,
@@ -425,25 +426,15 @@ const accountOptions = [
   { id: 'a-3', name: 'secops-agent' },
 ];
 
-const featureOptions = [
-  '合规分析',
-  '设备备份',
-  '策略分析',
-  '路径计算',
-  '命中分析',
-  '策略下发',
-  '策略性能分析',
-];
+const toggleOptions = [
+  { label: '启用', value: 'enabled' },
+  { label: '停用', value: 'disabled' },
+] as const;
 
 const deviceLocationOptions = [
   { label: '互联网边界', value: 'internet-boundary' },
   { label: '内网外侧', value: 'intranet-edge' },
   { label: '内网核心', value: 'intranet-core' },
-] as const;
-
-const dnatMatchOptions = [
-  { label: '先DNAT后策略', value: 'dnat-first' },
-  { label: '先策略后DNAT', value: 'policy-first' },
 ] as const;
 
 const topologyGroupOptions = [
@@ -502,12 +493,12 @@ function openBatchDialog() {
     groupId: '',
     status: '',
     fetchMethod: '',
-    enabledFeatures: [],
     deviceLocation: '',
-    dnatMatchMode: '',
-    relatedLink: '',
+    complianceAnalysis: '',
+    deviceBackup: '',
+    policyAnalysis: '',
+    pathCalculation: '',
     topologyGroupId: '',
-    remark: '',
     account: '',
     collectUnit: '',
     collectTimes: null,
@@ -535,12 +526,12 @@ function hasAnyBatchInput() {
     batchForm.groupId,
     batchForm.status,
     batchForm.fetchMethod,
-    batchForm.enabledFeatures.length,
     batchForm.deviceLocation,
-    batchForm.dnatMatchMode,
-    batchForm.relatedLink,
+    batchForm.complianceAnalysis,
+    batchForm.deviceBackup,
+    batchForm.policyAnalysis,
+    batchForm.pathCalculation,
     batchForm.topologyGroupId,
-    batchForm.remark,
     batchForm.account,
     batchForm.collectUnit,
     batchForm.collectTimes,
@@ -556,6 +547,17 @@ function hasAnyBatchInput() {
     batchForm.streamWaitMs,
   ];
   return values.some((v) => v !== '' && v !== null && v !== undefined);
+}
+
+function applyAnalysisToggle(flags: string[], flagLabel: string, mode: ToggleValue) {
+  if (!mode) return;
+  const index = flags.indexOf(flagLabel);
+  if (mode === 'enabled' && index === -1) {
+    flags.push(flagLabel);
+  }
+  if (mode === 'disabled' && index !== -1) {
+    flags.splice(index, 1);
+  }
 }
 
 function submitBatchEdit() {
@@ -574,12 +576,21 @@ function submitBatchEdit() {
     if (batchForm.groupId) next.groupId = batchForm.groupId;
     if (batchForm.status) next.enabled = batchForm.status === 'enabled';
     if (batchForm.fetchMethod) next.fetchMethod = batchForm.fetchMethod;
-    if (batchForm.enabledFeatures.length) next.enabledFeatures = [...batchForm.enabledFeatures];
     if (batchForm.deviceLocation) next.deviceLocation = batchForm.deviceLocation;
-    if (batchForm.dnatMatchMode) next.dnatMatchMode = batchForm.dnatMatchMode;
-    if (batchForm.relatedLink) next.relatedLink = batchForm.relatedLink;
+    if (
+      batchForm.complianceAnalysis
+      || batchForm.deviceBackup
+      || batchForm.policyAnalysis
+      || batchForm.pathCalculation
+    ) {
+      const nextFlags = [...next.analysisFlags];
+      applyAnalysisToggle(nextFlags, '合规分析', batchForm.complianceAnalysis);
+      applyAnalysisToggle(nextFlags, '设备备份', batchForm.deviceBackup);
+      applyAnalysisToggle(nextFlags, '策略分析', batchForm.policyAnalysis);
+      applyAnalysisToggle(nextFlags, '路径计算', batchForm.pathCalculation);
+      next.analysisFlags = nextFlags;
+    }
     if (batchForm.topologyGroupId) next.topologyGroupId = batchForm.topologyGroupId;
-    if (batchForm.remark) next.remark = batchForm.remark;
     if (showCollectExtra.value) {
       if (batchForm.account) next.account = batchForm.account;
       next.collect = {
@@ -1071,31 +1082,30 @@ function openRowAction(title: string) {
             <ElOption label="停用" value="disabled" />
           </ElSelect>
         </ElFormItem>
-        <ElFormItem label="启用功能">
-          <ElSelect
-            v-model="batchForm.enabledFeatures"
-            clearable
-            collapse-tags
-            collapse-tags-tooltip
-            multiple
-            placeholder="选择启用功能"
-            style="width: 100%"
-          >
-            <ElOption v-for="item in featureOptions" :key="item" :label="item" :value="item" />
-          </ElSelect>
-        </ElFormItem>
         <ElFormItem label="设备位置">
           <ElSelect v-model="batchForm.deviceLocation" clearable placeholder="选择设备位置" style="width: 100%">
             <ElOption v-for="item in deviceLocationOptions" :key="item.value" :label="item.label" :value="item.value" />
           </ElSelect>
         </ElFormItem>
-        <ElFormItem label="DNAT匹配方式">
-          <ElSelect v-model="batchForm.dnatMatchMode" clearable placeholder="选择DNAT匹配方式" style="width: 100%">
-            <ElOption v-for="item in dnatMatchOptions" :key="item.value" :label="item.label" :value="item.value" />
+        <ElFormItem label="合规分析">
+          <ElSelect v-model="batchForm.complianceAnalysis" clearable placeholder="选择合规分析" style="width: 100%">
+            <ElOption v-for="item in toggleOptions" :key="`compliance-${item.value}`" :label="item.label" :value="item.value" />
           </ElSelect>
         </ElFormItem>
-        <ElFormItem label="关联链路">
-          <ElInput v-model="batchForm.relatedLink" placeholder="请输入关联链路" />
+        <ElFormItem label="设备备份">
+          <ElSelect v-model="batchForm.deviceBackup" clearable placeholder="选择设备备份" style="width: 100%">
+            <ElOption v-for="item in toggleOptions" :key="`backup-${item.value}`" :label="item.label" :value="item.value" />
+          </ElSelect>
+        </ElFormItem>
+        <ElFormItem label="策略分析">
+          <ElSelect v-model="batchForm.policyAnalysis" clearable placeholder="选择策略分析" style="width: 100%">
+            <ElOption v-for="item in toggleOptions" :key="`policy-${item.value}`" :label="item.label" :value="item.value" />
+          </ElSelect>
+        </ElFormItem>
+        <ElFormItem label="路径计算">
+          <ElSelect v-model="batchForm.pathCalculation" clearable placeholder="选择路径计算" style="width: 100%">
+            <ElOption v-for="item in toggleOptions" :key="`path-${item.value}`" :label="item.label" :value="item.value" />
+          </ElSelect>
         </ElFormItem>
         <ElFormItem label="网络拓扑组">
           <SelectDialogPicker
@@ -1107,9 +1117,6 @@ function openRowAction(title: string) {
             row-key="id"
             name-key="name"
           />
-        </ElFormItem>
-        <ElFormItem label="备注">
-          <ElInput v-model="batchForm.remark" placeholder="请输入备注" />
         </ElFormItem>
         <ElFormItem label="配置获取方式">
           <ElSelect v-model="batchForm.fetchMethod" clearable placeholder="选择配置获取方式" style="width: 100%">

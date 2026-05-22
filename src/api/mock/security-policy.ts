@@ -4,6 +4,7 @@
  */
 
 import type {
+  AnyMode,
   DeviceGroup,
   PolicyRow,
   TagStats,
@@ -11,78 +12,184 @@ import type {
   NatRule,
   NormalSearchTarget,
   NormalCompareOp,
-  SecurityPolicyScoreDimensionSettings,
-  SecurityPolicyScoreLevelThresholds,
+  SecurityPolicyExtraFilters,
+  SecurityPolicyScoreLevelKey,
+  SecurityPolicyScoreLevelSetting,
   SecurityPolicyScoreSettings,
-  SecurityPolicySeverityMap,
+  SecurityPolicyScoreTypeKey,
+  SecurityPolicyScoreReportItem,
 } from '@/types/security-policy';
 import { mockInterfaceRoutes } from '@/api/mock/device-interface-route';
 
 const SCORE_SETTINGS_STORAGE_KEY = 'securityPolicy.scoreSettings';
-const DEFAULT_SCORE_LEVEL_THRESHOLDS: SecurityPolicyScoreLevelThresholds = {
-  low: 60,
-  medium: 80,
-  high: 90,
+const SCORE_LEVEL_ORDER: SecurityPolicyScoreLevelKey[] = ['veryBad', 'bad', 'normal', 'excellent'];
+const EDITABLE_SCORE_LEVEL_KEYS: Array<Exclude<SecurityPolicyScoreLevelKey, 'excellent'>> = [
+  'veryBad',
+  'bad',
+  'normal',
+];
+
+type SecurityPolicyScoreTypeMeta = {
+  label: string;
+  description: string;
+  suggestion: string;
 };
 
-const QUALITY_SEVERITY: SecurityPolicySeverityMap = {
-  redundant: 70,
-  noRoute: 85,
-  conflict: 90,
-  hidden: 85,
-  duplicate: 75,
-  emptyZone: 95,
-  emptyObject: 95,
-  mergeable: 40,
+export const SECURITY_POLICY_SCORE_LEVEL_META: Record<SecurityPolicyScoreLevelKey, {
+  label: string;
+  score: number;
+  description: string;
+  color: 'danger' | 'warning' | 'success';
+}> = {
+  veryBad: {
+    label: '高风险',
+    score: 30,
+    description: '已经构成越权、暴露、合规违规或策略失控，必须优先处理。',
+    color: 'danger',
+  },
+  bad: {
+    label: '中风险',
+    score: 60,
+    description: '已影响策略有效性、可审计性或配置正确性，需要尽快整改。',
+    color: 'danger',
+  },
+  normal: {
+    label: '低风险',
+    score: 80,
+    description: '更多是治理优化项，短期不一定造成事故，但会持续拉低策略质量。',
+    color: 'warning',
+  },
+  excellent: {
+    label: '无风险',
+    score: 100,
+    description: '未命中任何已定义问题项，或暂未纳入分级的类型默认落到无风险。',
+    color: 'success',
+  },
 };
 
-const EFFECTIVENESS_SEVERITY: SecurityPolicySeverityMap = {
-  disabled: 70,
-  expired: 90,
-};
-
-const RISK_SEVERITY: SecurityPolicySeverityMap = {
-  matrixViolation: 95,
-  highRiskPort: 90,
-  broadPolicy: 85,
-  containsAny: 80,
-  remarkEmpty: 40,
-  logDisabled: 60,
-};
-
-const LOW_HIT_SEVERITY: SecurityPolicySeverityMap = {
-  lowHit: 60,
+export const SECURITY_POLICY_SCORE_TYPE_META: Record<SecurityPolicyScoreTypeKey, SecurityPolicyScoreTypeMeta> = {
+  redundant: {
+    label: '冗余',
+    description: '区域和动作完全相同，且当前策略被上位策略条件全集覆盖。',
+    suggestion: '由上位策略覆盖，建议优先清理。',
+  },
+  noRoute: {
+    label: '无路由',
+    description: '策略目的 IP 未命中设备接口路由表的目标网络范围。',
+    suggestion: '补齐路由信息或清理无效访问策略。',
+  },
+  conflict: {
+    label: '冲突',
+    description: '区域相同、动作相反、条件存在交集但互不包含。',
+    suggestion: '明确业务意图后拆分条件集合，避免策略互相冲突。',
+  },
+  hidden: {
+    label: '隐藏',
+    description: '策略被上位策略完全覆盖，导致自身无法命中。',
+    suggestion: '调整顺序或拆分上位策略，避免隐藏命中。',
+  },
+  duplicate: {
+    label: '重复',
+    description: '源域、目的域、源 IP、目的 IP、服务、动作完全相同。',
+    suggestion: '保留一条主策略，其余重复策略清理。',
+  },
+  emptyZone: {
+    label: '空区域',
+    description: '源区域或目的区域为空，策略上下文不完整。',
+    suggestion: '补齐区域信息，无法确认业务时建议删除。',
+  },
+  emptyObject: {
+    label: '空对象',
+    description: '策略引用的地址、服务或时间对象内容为空。',
+    suggestion: '补齐对象成员或清理无效策略。',
+  },
+  disabled: {
+    label: '已停用',
+    description: '策略当前处于停用状态。',
+    suggestion: '确认是否仍有业务需求，无需求建议删除。',
+  },
+  expired: {
+    label: '已过期',
+    description: '策略引用的时间对象已过有效期。',
+    suggestion: '无持续需求建议删除，有需求则更新有效期。',
+  },
+  matrixViolation: {
+    label: '矩阵访问违规',
+    description: '不符合访问矩阵或合规访问规则。',
+    suggestion: '按访问矩阵整改，无法合规时应及时下线。',
+  },
+  highRiskPort: {
+    label: '高危端口',
+    description: '策略放通高危端口，存在暴露风险。',
+    suggestion: '优先替换高危端口或补充防护后再保留。',
+  },
+  broadPolicy: {
+    label: '宽泛',
+    description: '源、目的或服务范围过大，授权边界不清晰。',
+    suggestion: '按最小权限原则收敛访问范围。',
+  },
+  containsAny: {
+    label: '含any',
+    description: '策略源、目的或服务中包含 any。',
+    suggestion: '拆分为最小必要范围，避免一条策略覆盖过广。',
+  },
+  remarkEmpty: {
+    label: '备注为空',
+    description: '缺少可用于审计追踪的备注信息。',
+    suggestion: '补充备注、用途和责任信息。',
+  },
+  logDisabled: {
+    label: '日志未启用',
+    description: '策略未开启日志，影响审计与排障。',
+    suggestion: '建议启用日志，保留命中审计记录。',
+  },
+  lowHit: {
+    label: '低命中',
+    description: '统计周期内命中率长期偏低，策略价值有限。',
+    suggestion: '结合业务确认后收敛条件或下线。',
+  },
+  noHit: {
+    label: '无命中',
+    description: '统计周期内无命中记录，策略可能已无业务使用。',
+    suggestion: '优先确认是否还需保留，无需求建议清理。',
+  },
+  mergeable: {
+    label: '可合并',
+    description: '策略之间仅少量条件不同，具备合并空间。',
+    suggestion: '合并同类规则，减少维护成本。',
+  },
 };
 
 const DEFAULT_SECURITY_POLICY_SCORE_SETTINGS: SecurityPolicyScoreSettings = {
-  quality: {
-    enabled: true,
-    weight: 30,
-    selectedTypes: ['redundant', 'noRoute', 'conflict', 'hidden', 'duplicate', 'emptyZone', 'emptyObject', 'mergeable'],
-    severities: { ...QUALITY_SEVERITY },
+  veryBad: {
+    key: 'veryBad',
+    label: SECURITY_POLICY_SCORE_LEVEL_META.veryBad.label,
+    score: SECURITY_POLICY_SCORE_LEVEL_META.veryBad.score,
+    description: SECURITY_POLICY_SCORE_LEVEL_META.veryBad.description,
+    selectedTypes: ['matrixViolation', 'highRiskPort', 'conflict'],
   },
-  effectiveness: {
-    enabled: true,
-    weight: 20,
-    selectedTypes: ['disabled', 'expired'],
-    severities: { ...EFFECTIVENESS_SEVERITY },
+  bad: {
+    key: 'bad',
+    label: SECURITY_POLICY_SCORE_LEVEL_META.bad.label,
+    score: SECURITY_POLICY_SCORE_LEVEL_META.bad.score,
+    description: SECURITY_POLICY_SCORE_LEVEL_META.bad.description,
+    selectedTypes: ['broadPolicy', 'containsAny', 'expired', 'noRoute', 'hidden', 'emptyZone', 'emptyObject', 'logDisabled', 'noHit'],
   },
-  risk: {
-    enabled: true,
-    weight: 40,
-    selectedTypes: ['matrixViolation', 'highRiskPort', 'broadPolicy', 'containsAny', 'remarkEmpty', 'logDisabled'],
-    severities: { ...RISK_SEVERITY },
+  normal: {
+    key: 'normal',
+    label: SECURITY_POLICY_SCORE_LEVEL_META.normal.label,
+    score: SECURITY_POLICY_SCORE_LEVEL_META.normal.score,
+    description: SECURITY_POLICY_SCORE_LEVEL_META.normal.description,
+    selectedTypes: ['redundant', 'duplicate', 'disabled', 'remarkEmpty', 'lowHit', 'mergeable'],
   },
-  lowHit: {
-    enabled: true,
-    weight: 10,
-    selectedTypes: ['lowHit'],
-    severities: { ...LOW_HIT_SEVERITY },
-  },
-  scoreLevelThresholds: { ...DEFAULT_SCORE_LEVEL_THRESHOLDS },
 };
 
 type LegacySecurityPolicyScoreSettings = Partial<SecurityPolicyScoreSettings> & {
+  quality?: unknown;
+  effectiveness?: unknown;
+  risk?: unknown;
+  lowHit?: unknown;
+  scoreLevelThresholds?: unknown;
   lowScoreThreshold?: number;
 };
 
@@ -90,75 +197,37 @@ function cloneScoreSettings(settings: SecurityPolicyScoreSettings): SecurityPoli
   return JSON.parse(JSON.stringify(settings)) as SecurityPolicyScoreSettings;
 }
 
-function sanitizeSeverityMap(severities: SecurityPolicySeverityMap | undefined, fallback: SecurityPolicySeverityMap): SecurityPolicySeverityMap {
-  return Object.keys(fallback).reduce<SecurityPolicySeverityMap>((result, key) => {
-    const value = severities?.[key];
-    result[key] = Number.isFinite(value) ? Math.min(100, Math.max(0, Math.round(Number(value)))) : (fallback[key] ?? 0);
-    return result;
-  }, {});
+function sanitizeSelectedTypes(
+  selectedTypes: SecurityPolicyScoreTypeKey[] | undefined,
+  fallback: SecurityPolicyScoreTypeKey[]
+): SecurityPolicyScoreTypeKey[] {
+  const filtered = (selectedTypes ?? []).filter((key): key is SecurityPolicyScoreTypeKey => key in SECURITY_POLICY_SCORE_TYPE_META);
+  return filtered.length ? Array.from(new Set(filtered)) : [...fallback];
 }
 
-function sanitizeScoreLevelThresholds(
-  thresholds: Partial<SecurityPolicyScoreLevelThresholds> | undefined,
-  legacyLowScoreThreshold: number | undefined,
-  fallback: SecurityPolicyScoreLevelThresholds
-): SecurityPolicyScoreLevelThresholds {
-  const fallbackLow = fallback.low;
-  const fallbackMedium = fallback.medium;
-  const fallbackHigh = fallback.high;
-
-  const rawLow = Number.isFinite(thresholds?.low)
-    ? Number(thresholds?.low)
-    : Number.isFinite(legacyLowScoreThreshold)
-      ? Number(legacyLowScoreThreshold)
-      : fallbackLow;
-  const low = Math.min(98, Math.max(0, Math.round(rawLow)));
-
-  const rawMedium = Number.isFinite(thresholds?.medium) ? Number(thresholds?.medium) : fallbackMedium;
-  const medium = Math.min(99, Math.max(low + 1, Math.round(rawMedium)));
-
-  const rawHigh = Number.isFinite(thresholds?.high) ? Number(thresholds?.high) : fallbackHigh;
-  const high = Math.min(100, Math.max(medium + 1, Math.round(rawHigh)));
-
+function sanitizeLevelSettings(
+  key: Exclude<SecurityPolicyScoreLevelKey, 'excellent'>,
+  settings: Partial<SecurityPolicyScoreLevelSetting> | undefined,
+  fallback: SecurityPolicyScoreLevelSetting
+): SecurityPolicyScoreLevelSetting {
+  if (!settings || typeof settings !== 'object') {
+    return { ...fallback, selectedTypes: [...fallback.selectedTypes] };
+  }
+  const meta = SECURITY_POLICY_SCORE_LEVEL_META[key];
   return {
-    low,
-    medium: Math.min(medium, high - 1),
-    high,
-  };
-}
-
-function sanitizeSelectedTypes(selectedTypes: string[] | undefined, fallback: string[]): string[] {
-  const list = (selectedTypes ?? []).filter(Boolean);
-  return list.length ? Array.from(new Set(list)) : [...fallback];
-}
-
-function sanitizeDimensionSettings(
-  settings: Partial<SecurityPolicyScoreDimensionSettings> | undefined,
-  fallback: SecurityPolicyScoreDimensionSettings
-): SecurityPolicyScoreDimensionSettings {
-  if (!settings || typeof settings !== 'object') return { ...fallback, selectedTypes: [...fallback.selectedTypes] };
-  return {
-    enabled: settings.enabled !== undefined ? Boolean(settings.enabled) : fallback.enabled,
-    weight: Number.isFinite(settings.weight) ? Math.max(0, Number(settings.weight)) : fallback.weight,
+    key,
+    label: meta.label,
+    score: meta.score,
+    description: meta.description,
     selectedTypes: sanitizeSelectedTypes(settings.selectedTypes, fallback.selectedTypes),
-    severities: sanitizeSeverityMap(settings.severities, fallback.severities),
   };
 }
 
 function sanitizeScoreSettings(input?: LegacySecurityPolicyScoreSettings): SecurityPolicyScoreSettings {
   return {
-    quality: sanitizeDimensionSettings(input?.quality, DEFAULT_SECURITY_POLICY_SCORE_SETTINGS.quality),
-    effectiveness: sanitizeDimensionSettings(input?.effectiveness, DEFAULT_SECURITY_POLICY_SCORE_SETTINGS.effectiveness),
-    risk: sanitizeDimensionSettings(input?.risk, DEFAULT_SECURITY_POLICY_SCORE_SETTINGS.risk),
-    lowHit: {
-      ...sanitizeDimensionSettings(input?.lowHit, DEFAULT_SECURITY_POLICY_SCORE_SETTINGS.lowHit),
-      selectedTypes: ['lowHit'],
-    },
-    scoreLevelThresholds: sanitizeScoreLevelThresholds(
-      input?.scoreLevelThresholds,
-      input?.lowScoreThreshold,
-      DEFAULT_SECURITY_POLICY_SCORE_SETTINGS.scoreLevelThresholds
-    ),
+    veryBad: sanitizeLevelSettings('veryBad', input?.veryBad, DEFAULT_SECURITY_POLICY_SCORE_SETTINGS.veryBad),
+    bad: sanitizeLevelSettings('bad', input?.bad, DEFAULT_SECURITY_POLICY_SCORE_SETTINGS.bad),
+    normal: sanitizeLevelSettings('normal', input?.normal, DEFAULT_SECURITY_POLICY_SCORE_SETTINGS.normal),
   };
 }
 
@@ -314,6 +383,7 @@ export const mockPolicies: PolicyRow[] = [
     snatSourceIps: [],
     dnatDest: '',
     lines: [],
+    policyGroupTitle: 'Web服务组',
     archive: '办公网｜Web访问｜申请人：张三｜负责人：李四｜工单：inc-2024｜执行人：王五/2026-03-01',
     remark: '示例策略',
     remarkFlags: {},
@@ -328,12 +398,12 @@ export const mockPolicies: PolicyRow[] = [
   },
   {
     id: '06517',
-    name: 'block651',
+    name: 'deny-web-subset',
     deviceId: 'fw-3',
     deviceName: '网间-亚信',
-    deviceIp: '192.168.10.5',
+    deviceIp: '192.168.10.15',
     enabled: true,
-    priority: 1,
+    priority: 6,
     action: 'deny',
     srcZone: 'trust',
     srcIp: ['192.168.10.15'],
@@ -355,9 +425,291 @@ export const mockPolicies: PolicyRow[] = [
     hitCount: 22200,
     hitFirstTime: '2026-03-06 11:10',
     hitLastTime: '2026-03-07 12:10',
-    tags: ['冗余策略', '远程管理'],
+    tags: ['冗余策略', '对比样例'],
+    policyGroupTitle: '数据库访问组',
     lifecycleFlags: [],
     qualityFlags: ['redundant'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06521',
+    name: 'deny-web-superset',
+    deviceId: 'fw-3',
+    deviceName: '网间-亚信',
+    deviceIp: '192.168.10.15',
+    enabled: true,
+    priority: 5,
+    action: 'deny',
+    srcZone: 'trust',
+    srcIp: ['192.168.10.0/24'],
+    dstZone: 'untrust',
+    dstIp: ['110.1.1.0/24'],
+    service: ['TCP_80', 'UDP_90', 'TCP_443'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: ['专线001'],
+    policyGroupTitle: '远程管理组',
+    archive: '远程管理｜冗余覆盖上位策略｜申请人：李莉丝｜负责人：章三｜工单：inc-2044｜执行人：王武/2026-04-23',
+    remark: '冗余样例：该策略条件集合覆盖 deny-web-subset',
+    remarkFlags: {},
+    hitCount: 26500,
+    hitFirstTime: '2026-03-05 10:10',
+    hitLastTime: '2026-03-08 16:20',
+    tags: ['冗余策略', '对比样例'],
+    lifecycleFlags: [],
+    qualityFlags: ['redundant'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06522',
+    name: 'allow-db-partial',
+    deviceId: 'fw-1',
+    deviceName: 'FG-101C',
+    deviceIp: '10.0.1.101',
+    enabled: true,
+    priority: 7,
+    action: 'allow',
+    srcZone: 'trust',
+    srcIp: ['10.10.1.0/24'],
+    dstZone: 'dmz',
+    dstIp: ['172.16.20.10'],
+    service: ['TCP_3306'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: ['专线010'],
+    policyGroupTitle: '数据库访问组',
+    archive: '财务系统｜访问数据库｜申请人：周一｜负责人：刘二｜工单：inc-3301｜执行人：赵九/2026-04-20',
+    remark: '冲突样例A：允许策略',
+    remarkFlags: {},
+    hitCount: 420,
+    hitFirstTime: '2026-04-20 09:00',
+    hitLastTime: '2026-04-30 18:20',
+    tags: ['冲突策略', '对比样例'],
+    lifecycleFlags: [],
+    qualityFlags: ['conflict'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06523',
+    name: 'deny-db-overlap',
+    deviceId: 'fw-1',
+    deviceName: 'FG-101C',
+    deviceIp: '10.0.1.101',
+    enabled: true,
+    priority: 8,
+    action: 'deny',
+    srcZone: 'trust',
+    srcIp: ['10.10.1.128/25'],
+    dstZone: 'dmz',
+    dstIp: ['172.16.20.10'],
+    service: ['TCP_3306'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: ['专线010'],
+    archive: '财务系统｜访问数据库｜申请人：周一｜负责人：刘二｜工单：inc-3302｜执行人：赵九/2026-04-20',
+    remark: '冲突样例B：与 allow-db-partial 条件有交集且动作相反',
+    remarkFlags: {},
+    hitCount: 160,
+    hitFirstTime: '2026-04-21 10:15',
+    hitLastTime: '2026-04-29 13:40',
+    tags: ['冲突策略', '对比样例'],
+    lifecycleFlags: [],
+    qualityFlags: ['conflict'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06524',
+    name: 'deny-ssh-broad',
+    deviceId: 'fw-2',
+    deviceName: 'FG-102A',
+    deviceIp: '10.0.1.102',
+    enabled: true,
+    priority: 2,
+    action: 'deny',
+    srcZone: 'office',
+    srcIp: ['192.168.50.0/24'],
+    dstZone: 'server',
+    dstIp: ['10.20.1.10'],
+    service: ['TCP_22'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: ['专线020'],
+    archive: '运维系统｜SSH管控｜申请人：吴三｜负责人：钱四｜工单：inc-3601｜执行人：孙十/2026-04-22',
+    remark: '隐藏样例A：上位 deny 规则',
+    remarkFlags: {},
+    hitCount: 1200,
+    hitFirstTime: '2026-04-10 08:20',
+    hitLastTime: '2026-05-01 21:10',
+    tags: ['隐藏拒绝', '对比样例'],
+    lifecycleFlags: [],
+    qualityFlags: ['hidden'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06525',
+    name: 'allow-ssh-narrow',
+    deviceId: 'fw-2',
+    deviceName: 'FG-102A',
+    deviceIp: '10.0.1.102',
+    enabled: true,
+    priority: 3,
+    action: 'allow',
+    srcZone: 'office',
+    srcIp: ['192.168.50.10'],
+    dstZone: 'server',
+    dstIp: ['10.20.1.10'],
+    service: ['TCP_22'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: ['专线020'],
+    archive: '运维系统｜SSH管控｜申请人：吴三｜负责人：钱四｜工单：inc-3602｜执行人：孙十/2026-04-22',
+    remark: '隐藏样例B：被 deny-ssh-broad 完全覆盖',
+    remarkFlags: {},
+    hitCount: 2,
+    hitFirstTime: '2026-04-22 14:10',
+    hitLastTime: '2026-04-22 14:12',
+    tags: ['隐藏拒绝', '对比样例'],
+    lifecycleFlags: [],
+    qualityFlags: ['hidden'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06526',
+    name: 'allow-oracle-main',
+    deviceId: 'fw-3',
+    deviceName: '网间-亚信',
+    deviceIp: '192.168.10.15',
+    enabled: true,
+    priority: 11,
+    action: 'allow',
+    srcZone: 'prod',
+    srcIp: ['10.30.1.10'],
+    dstZone: 'db',
+    dstIp: ['10.40.1.20'],
+    service: ['TCP_1521'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: ['专线030'],
+    archive: '数据库访问｜Oracle 主策略｜申请人：郑一｜负责人：蒋二｜工单：inc-3901｜执行人：沈六/2026-04-25',
+    remark: '重复样例A',
+    remarkFlags: {},
+    hitCount: 860,
+    hitFirstTime: '2026-04-01 08:00',
+    hitLastTime: '2026-05-02 09:30',
+    tags: ['重复策略', '对比样例'],
+    lifecycleFlags: [],
+    qualityFlags: ['duplicate'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06527',
+    name: 'allow-oracle-copy',
+    deviceId: 'fw-3',
+    deviceName: '网间-亚信',
+    deviceIp: '192.168.10.15',
+    enabled: true,
+    priority: 12,
+    action: 'allow',
+    srcZone: 'prod',
+    srcIp: ['10.30.1.10'],
+    dstZone: 'db',
+    dstIp: ['10.40.1.20'],
+    service: ['TCP_1521'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: ['专线030'],
+    archive: '数据库访问｜Oracle 复制策略｜申请人：郑一｜负责人：蒋二｜工单：inc-3902｜执行人：沈六/2026-04-25',
+    remark: '重复样例B：字段与 allow-oracle-main 完全一致',
+    remarkFlags: {},
+    hitCount: 850,
+    hitFirstTime: '2026-04-01 08:05',
+    hitLastTime: '2026-05-02 09:31',
+    tags: ['重复策略', '对比样例'],
+    lifecycleFlags: [],
+    qualityFlags: ['duplicate'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06528',
+    name: 'allow-pg-5432',
+    deviceId: 'fw-1',
+    deviceName: 'FG-101C',
+    deviceIp: '10.0.1.101',
+    enabled: true,
+    priority: 13,
+    action: 'allow',
+    srcZone: 'app',
+    srcIp: ['10.60.1.10'],
+    dstZone: 'db',
+    dstIp: ['10.70.1.20'],
+    service: ['TCP_5432'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: ['专线040'],
+    archive: '应用访问｜PostgreSQL 主端口｜申请人：高一｜负责人：林二｜工单：inc-4201｜执行人：冯七/2026-04-28',
+    remark: '可合并样例A：与 06529 仅服务端口不同',
+    remarkFlags: {},
+    hitCount: 310,
+    hitFirstTime: '2026-04-28 09:20',
+    hitLastTime: '2026-05-03 11:00',
+    tags: ['可合并策略', '对比样例'],
+    lifecycleFlags: [],
+    qualityFlags: ['mergeable'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06529',
+    name: 'allow-pg-5433',
+    deviceId: 'fw-1',
+    deviceName: 'FG-101C',
+    deviceIp: '10.0.1.101',
+    enabled: true,
+    priority: 14,
+    action: 'allow',
+    srcZone: 'app',
+    srcIp: ['10.60.1.10'],
+    dstZone: 'db',
+    dstIp: ['10.70.1.20'],
+    service: ['TCP_5433'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: ['专线040'],
+    archive: '应用访问｜PostgreSQL 备用端口｜申请人：高一｜负责人：林二｜工单：inc-4202｜执行人：冯七/2026-04-28',
+    remark: '可合并样例B：与 06528 仅服务维度不同',
+    remarkFlags: {},
+    hitCount: 220,
+    hitFirstTime: '2026-04-28 09:30',
+    hitLastTime: '2026-05-03 11:05',
+    tags: ['可合并策略', '对比样例'],
+    lifecycleFlags: [],
+    qualityFlags: ['mergeable'],
     riskFlags: [],
     containsAny: false,
   },
@@ -410,6 +762,7 @@ export const mockPolicies: PolicyRow[] = [
     snatSourceIps: [],
     dnatDest: '',
     lines: [],
+    policyGroupTitle: '遗留策略组',
     archive: '',
     remark: '申请人：李四，无用途，负责人：无，工单：-，到期：2025-12-01，张三/2025-01-01',
     remarkFlags: { missingPurpose: true, missingOwner: true },
@@ -419,6 +772,162 @@ export const mockPolicies: PolicyRow[] = [
     lifecycleFlags: ['disabled', 'expired'],
     qualityFlags: ['invalid'],
     riskFlags: ['logDisabled', 'highRiskPort'],
+    containsAny: false,
+  },
+  {
+    id: '06530',
+    name: 'allow-legacy-lowhit',
+    deviceId: 'fw-2',
+    deviceName: 'FG-102A',
+    deviceIp: '10.0.1.102',
+    enabled: true,
+    priority: 20,
+    action: 'allow',
+    srcZone: 'legacy',
+    srcIp: ['172.19.1.0/24'],
+    dstZone: 'legacy-db',
+    dstIp: ['172.19.8.10'],
+    service: ['TCP_1433'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: [],
+    archive: '老系统｜低频访问数据库｜申请人：何一｜负责人：宋二｜工单：inc-4501｜执行人：韩八/2026-04-30',
+    remark: '低命中示例',
+    remarkFlags: {},
+    hitCount: 1,
+    hitFirstTime: '2026-04-30 10:00',
+    hitLastTime: '2026-04-30 10:00',
+    tags: ['低命中'],
+    lifecycleFlags: [],
+    qualityFlags: ['lowHit'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06531',
+    name: 'allow-empty-zone-demo',
+    deviceId: 'fw-1',
+    deviceName: 'FG-101C',
+    deviceIp: '10.0.1.101',
+    enabled: true,
+    priority: 21,
+    action: 'allow',
+    srcZone: '',
+    srcIp: ['192.168.88.10'],
+    dstZone: 'server',
+    dstIp: ['10.80.10.10'],
+    service: ['TCP_8080'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: [],
+    archive: '运维系统｜区域信息异常样例｜申请人：齐一｜负责人：鲁二｜工单：inc-4601｜执行人：魏九/2026-05-01',
+    remark: '空区域示例',
+    remarkFlags: {},
+    hitCount: 76,
+    hitFirstTime: '2026-05-01 09:00',
+    hitLastTime: '2026-05-03 12:20',
+    tags: ['空区域'],
+    lifecycleFlags: [],
+    qualityFlags: ['emptyZone'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06532',
+    name: 'allow-empty-object-demo',
+    deviceId: 'fw-1',
+    deviceName: 'FG-101C',
+    deviceIp: '10.0.1.101',
+    enabled: true,
+    priority: 22,
+    action: 'allow',
+    srcZone: 'trust',
+    srcIp: ['OBJ_EMPTY_SRC'],
+    srcIpObjectIps: { OBJ_EMPTY_SRC: [] },
+    dstZone: 'server',
+    dstIp: ['10.81.10.10'],
+    service: ['TCP_8081'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: [],
+    archive: '对象治理｜空对象样例｜申请人：卫一｜负责人：韩二｜工单：inc-4701｜执行人：朱十/2026-05-01',
+    remark: '空对象示例：源对象成员为空',
+    remarkFlags: {},
+    hitCount: 0,
+    hitFirstTime: '',
+    hitLastTime: '',
+    tags: ['空对象'],
+    lifecycleFlags: [],
+    qualityFlags: ['emptyObject'],
+    riskFlags: [],
+    containsAny: false,
+  },
+  {
+    id: '06533',
+    name: 'allow-matrix-violation-demo',
+    deviceId: 'fw-2',
+    deviceName: 'FG-102A',
+    deviceIp: '10.0.1.102',
+    enabled: true,
+    priority: 23,
+    action: 'allow',
+    srcZone: 'office',
+    srcIp: ['192.168.90.0/24'],
+    dstZone: 'finance-db',
+    dstIp: ['10.90.0.10'],
+    service: ['TCP_1521'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: [],
+    archive: '合规矩阵｜违规访问样例｜申请人：楚一｜负责人：秦二｜工单：inc-4801｜执行人：郑十/2026-05-02',
+    remark: '矩阵访问违规示例',
+    remarkFlags: {},
+    hitCount: 56,
+    hitFirstTime: '2026-05-02 10:00',
+    hitLastTime: '2026-05-04 17:30',
+    tags: ['矩阵访问违规'],
+    lifecycleFlags: [],
+    qualityFlags: [],
+    riskFlags: ['matrixViolation'],
+    containsAny: false,
+  },
+  {
+    id: '06534',
+    name: 'allow-broad-policy-demo',
+    deviceId: 'fw-3',
+    deviceName: '网间-亚信',
+    deviceIp: '192.168.10.15',
+    enabled: true,
+    priority: 24,
+    action: 'allow',
+    srcZone: 'any-zone',
+    srcIp: ['0.0.0.0/0'],
+    dstZone: 'any-zone',
+    dstIp: ['10.0.0.0/8'],
+    service: ['TCP_21', 'TCP_22', 'TCP_23', 'TCP_80', 'TCP_443', 'UDP_53'],
+    snatRules: [],
+    dnatRules: [],
+    snatSourceIps: [],
+    dnatDest: '',
+    lines: [],
+    archive: '网络互访｜宽泛策略治理样例｜申请人：梁一｜负责人：韩二｜工单：inc-4901｜执行人：沈十一/2026-05-03',
+    remark: '宽泛策略示例：源/目的范围与服务端口过大',
+    remarkFlags: {},
+    hitCount: 9800,
+    hitFirstTime: '2026-03-15 08:30',
+    hitLastTime: '2026-05-05 22:00',
+    tags: ['宽泛策略'],
+    lifecycleFlags: [],
+    qualityFlags: [],
+    riskFlags: ['broadPolicy'],
     containsAny: false,
   },
   {
@@ -472,7 +981,6 @@ export const mockTagStats: TagStats = {
     emptyZone: 1,
     emptyObject: 2,
     mergeable: 0,
-    lowHit: 0,
     noRoute: 1,
     lowScore: 0,
   },
@@ -522,11 +1030,14 @@ export function tokenizeQuery(raw: string): string[] {
 
 /** 策略行可检索全文（普通检索） */
 function rowSearchBlob(p: PolicyRow): string {
+  const snapshot = getPolicyScoreSnapshot(p);
   const parts: string[] = [
     p.name,
     p.id,
     p.deviceName,
     p.deviceIp ?? '',
+    snapshot.scoreLevelLabel,
+    String(snapshot.score),
     String(p.priority),
     p.action,
     p.srcZone,
@@ -561,7 +1072,6 @@ function rowMatchesNormalQuery(p: PolicyRow, raw: string, matchMode: SearchParam
 
   const ql = q.toLowerCase();
   const strictNameId = p.name.toLowerCase() === ql || p.id.toLowerCase() === ql;
-  const looseAny = tokens.some((tok) => tokenMatchesRow(tok, p));
   const looseAll = tokens.every((tok) => tokenMatchesRow(tok, p));
 
   if (mode === 'equal') {
@@ -577,8 +1087,8 @@ function rowMatchesNormalQuery(p: PolicyRow, raw: string, matchMode: SearchParam
     return looseAll;
   }
 
-  // partial：任一输入条件命中
-  return looseAny;
+  // partial：每个输入条件都必须与对应字段有交叉
+  return looseAll;
 }
 
 const IPv4_CHUNK = /\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/;
@@ -586,7 +1096,14 @@ const IPv4_CHUNK = /\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/;
 /** 运算符仅在这些检索对象下生效（与产品约定一致） */
 export function normalCompareOpEnabledForTarget(target: NormalSearchTarget | undefined): boolean {
   const t = target ?? 'ip_port';
-  return t === 'ip_port' || t === 'dstip_dstport' || t === 'src_dst_dstport' || t === 'id' || t === 'priority';
+  return (
+    t === 'fixed_quad' ||
+    t === 'ip_port' ||
+    t === 'dstip_dstport' ||
+    t === 'src_dst_dstport' ||
+    t === 'id' ||
+    t === 'priority'
+  );
 }
 
 function compareNums(a: number, b: number, op: NormalCompareOp): boolean {
@@ -712,63 +1229,85 @@ function isNoRoutePolicy(p: PolicyRow): boolean {
   );
 }
 
-function getScoreDimensionPenalty(matchedKeys: string[], severityMap: SecurityPolicySeverityMap): number {
-  if (!matchedKeys.length) return 0;
-  const severities = matchedKeys.map((key) => severityMap[key] ?? 0).filter((value) => value > 0);
-  if (!severities.length) return 0;
-  const maxSeverity = Math.max(...severities);
-  const extraPenalty = Math.max(0, matchedKeys.length - 1) * 5;
-  return Math.min(100, maxSeverity + extraPenalty);
+function buildPolicyIssueTypes(p: PolicyRow): SecurityPolicyScoreTypeKey[] {
+  const types = new Set<SecurityPolicyScoreTypeKey>();
+  for (const flag of p.qualityFlags ?? []) {
+    if (flag === 'noRoute' || flag === 'lowScore') continue;
+    if (flag in SECURITY_POLICY_SCORE_TYPE_META) {
+      types.add(flag as SecurityPolicyScoreTypeKey);
+    }
+  }
+  for (const flag of p.lifecycleFlags ?? []) {
+    if (flag in SECURITY_POLICY_SCORE_TYPE_META) {
+      types.add(flag as SecurityPolicyScoreTypeKey);
+    }
+  }
+  for (const flag of p.riskFlags ?? []) {
+    if (flag in SECURITY_POLICY_SCORE_TYPE_META) {
+      types.add(flag as SecurityPolicyScoreTypeKey);
+    }
+  }
+  if (isNoRoutePolicy(p)) types.add('noRoute');
+  if ((p.qualityFlags ?? []).includes('lowHit')) types.add('lowHit');
+  if ((p.hitCount ?? 0) <= 0) {
+    types.add('noHit');
+  }
+  return [...types];
 }
 
 function getPolicyScoreSnapshot(p: PolicyRow) {
   const settings = currentScoreSettings;
-  const thresholds = settings.scoreLevelThresholds;
-  const qualityFlags = (p.qualityFlags ?? []).filter((flag) => flag !== 'lowScore');
-  const effectiveQualityFlags = Array.from(new Set([...qualityFlags.filter((flag) => flag !== 'noRoute'), ...(isNoRoutePolicy(p) ? ['noRoute'] : [])]));
-  const lifecycleFlags = p.lifecycleFlags ?? [];
-  const riskFlags = p.riskFlags ?? [];
-
-  const qualityMatched = settings.quality.enabled
-    ? effectiveQualityFlags.filter((key) => settings.quality.selectedTypes.includes(key))
-    : [];
-  const effectivenessMatched = settings.effectiveness.enabled
-    ? lifecycleFlags.filter((key) => settings.effectiveness.selectedTypes.includes(key))
-    : [];
-  const riskMatched = settings.risk.enabled
-    ? riskFlags.filter((key) => settings.risk.selectedTypes.includes(key))
-    : [];
-  const lowHitMatched = settings.lowHit.enabled && qualityFlags.includes('lowHit') ? ['lowHit'] : [];
-
-  const dimensionPenalties = {
-    quality: settings.quality.enabled ? getScoreDimensionPenalty(qualityMatched, settings.quality.severities) : 0,
-    effectiveness: settings.effectiveness.enabled ? getScoreDimensionPenalty(effectivenessMatched, settings.effectiveness.severities) : 0,
-    risk: settings.risk.enabled ? getScoreDimensionPenalty(riskMatched, settings.risk.severities) : 0,
-    lowHit: settings.lowHit.enabled ? getScoreDimensionPenalty(lowHitMatched, settings.lowHit.severities) : 0,
+  const issueTypes = buildPolicyIssueTypes(p);
+  const matchedTypesByLevel: Record<SecurityPolicyScoreLevelKey, SecurityPolicyScoreTypeKey[]> = {
+    veryBad: [],
+    bad: [],
+    normal: [],
+    excellent: [],
   };
 
-  const totalPenalty =
-    (settings.quality.enabled ? (settings.quality.weight / 100) * dimensionPenalties.quality : 0) +
-    (settings.effectiveness.enabled ? (settings.effectiveness.weight / 100) * dimensionPenalties.effectiveness : 0) +
-    (settings.risk.enabled ? (settings.risk.weight / 100) * dimensionPenalties.risk : 0) +
-    (settings.lowHit.enabled ? (settings.lowHit.weight / 100) * dimensionPenalties.lowHit : 0);
+  for (const typeKey of issueTypes) {
+    const level = EDITABLE_SCORE_LEVEL_KEYS.find((scoreLevelKey) =>
+      settings[scoreLevelKey].selectedTypes.includes(typeKey)
+    );
+    if (level) {
+      matchedTypesByLevel[level].push(typeKey);
+    }
+  }
 
-  const score = Math.max(0, Math.min(100, Math.round(100 - totalPenalty)));
-  const lowScoreFlag = score <= thresholds.low;
-  const scoreLevel = score <= thresholds.low ? 'low' : score <= thresholds.medium ? 'attention' : 'healthy';
+  const scoreLevel = SCORE_LEVEL_ORDER.find((level) => matchedTypesByLevel[level].length > 0) ?? 'excellent';
+  const scoreMeta = SECURITY_POLICY_SCORE_LEVEL_META[scoreLevel];
+  const matchedTypes =
+    scoreLevel === 'excellent'
+      ? []
+      : SCORE_LEVEL_ORDER.flatMap((level) => matchedTypesByLevel[level]);
+  const scoreReportItems: SecurityPolicyScoreReportItem[] = matchedTypes.map((typeKey) => {
+    const levelKey = EDITABLE_SCORE_LEVEL_KEYS.find((candidate) => settings[candidate].selectedTypes.includes(typeKey)) ?? 'excellent';
+    const levelMeta = SECURITY_POLICY_SCORE_LEVEL_META[levelKey];
+    const typeMeta = SECURITY_POLICY_SCORE_TYPE_META[typeKey];
+    return {
+      typeKey,
+      typeLabel: typeMeta.label,
+      levelKey,
+      levelLabel: levelMeta.label,
+      score: levelMeta.score,
+      description: typeMeta.description,
+      suggestion: typeMeta.suggestion,
+    };
+  });
 
   return {
-    score,
-    lowScoreFlag,
+    score: scoreMeta.score,
     scoreLevel,
-    matchedTypes: Array.from(new Set([...qualityMatched, ...effectivenessMatched, ...riskMatched, ...lowHitMatched])),
+    scoreLevelLabel: scoreMeta.label,
+    matchedTypes,
+    scoreReportItems,
   } as const;
 }
 
 function getEffectiveQualityFlags(p: PolicyRow): string[] {
   const flags = (p.qualityFlags ?? []).filter((flag) => flag !== 'noRoute' && flag !== 'lowScore');
   if (isNoRoutePolicy(p)) flags.push('noRoute');
-  if (getPolicyScoreSnapshot(p).lowScoreFlag) flags.push('lowScore');
+  if (getPolicyScoreSnapshot(p).scoreLevel === 'veryBad') flags.push('lowScore');
   return flags;
 }
 
@@ -778,9 +1317,14 @@ function toEffectivePolicyRow(p: PolicyRow): PolicyRow {
     ...p,
     qualityFlags: getEffectiveQualityFlags(p),
     score: snapshot.score,
-    lowScoreFlag: snapshot.lowScoreFlag,
     scoreLevel: snapshot.scoreLevel,
+    scoreLevelLabel: snapshot.scoreLevelLabel,
     scoreMatchedTypes: snapshot.matchedTypes,
+    scoreReportItems: snapshot.scoreReportItems,
+    hitPolicyRate: p.hitCount > 0 ? Math.min(100, Math.round(p.hitCount / (p.hitCount + Math.floor(Math.random() * 100) + 1) * 100)) : undefined,
+    hitSrcRate: p.hitCount > 0 ? Math.round(Math.random() * 100) : undefined,
+    hitDstRate: p.hitCount > 0 ? Math.round(Math.random() * 100) : undefined,
+    hitSvcRate: p.hitCount > 0 ? Math.round(Math.random() * 100) : undefined,
   };
 }
 
@@ -798,11 +1342,24 @@ function ipExactInList(ip: string, list: string[]): boolean {
   return list.some((x) => x.trim().toLowerCase() === a);
 }
 
-function ipLooseInRow(ip: string, src: string[], dst: string[]): boolean {
-  return ipLooseInLists(ip, [src, dst]);
+function isAnyIpToken(value: string): boolean {
+  return value.trim().toLowerCase() === 'any';
 }
-function ipLooseInLists(ip: string, lists: string[][]): boolean {
-  return lists.some((list) => list.some((x) => ipInField(ip, x)));
+
+function listHasAnyIp(list: string[]): boolean {
+  return list.some((item) => isAnyIpToken(item));
+}
+
+function ipLooseInRow(ip: string, src: string[], dst: string[], anyMode: AnyMode = ''): boolean {
+  return ipLooseInLists(ip, [src, dst], anyMode);
+}
+function ipLooseInLists(ip: string, lists: string[][], anyMode: AnyMode = ''): boolean {
+  const explicitMatch = lists.some((list) => list.some((x) => !isAnyIpToken(x) && ipInField(ip, x)));
+  if (explicitMatch) return true;
+  if (anyMode === 'include') {
+    return lists.some((list) => listHasAnyIp(list));
+  }
+  return false;
 }
 function ipStrictInRow(ip: string, src: string[], dst: string[]): boolean {
   return ipExactInList(ip, src) || ipExactInList(ip, dst);
@@ -839,6 +1396,7 @@ function structuredPartPredicates(
   const segs = (params.normalSegmentValues ?? []).map((s) => (s ?? '').trim());
   const opRaw = (params.normalCompareOp ?? '') as NormalCompareOp;
   const op: NormalCompareOp = normalCompareOpEnabledForTarget(target) ? opRaw : '';
+  const anyMode = params.anyMode ?? '';
 
   const loose: boolean[] = [];
   const strict: boolean[] = [];
@@ -853,7 +1411,7 @@ function structuredPartPredicates(
       const ip = segs[0] ?? '';
       const port = segs[1] ?? '';
       if (ip) {
-        loose.push(ipLooseInRow(ip, p.srcIp ?? [], p.dstIp ?? []));
+        loose.push(ipLooseInRow(ip, p.srcIp ?? [], p.dstIp ?? [], anyMode));
         strict.push(ipStrictInRow(ip, p.srcIp ?? [], p.dstIp ?? []));
       }
       if (port) {
@@ -866,7 +1424,7 @@ function structuredPartPredicates(
       const dip = segs[0] ?? '';
       const port = segs[1] ?? '';
       if (dip) {
-        loose.push(ipLooseInLists(dip, [p.dstIp ?? []]));
+        loose.push(ipLooseInLists(dip, [p.dstIp ?? []], anyMode));
         strict.push(ipExactInList(dip, p.dstIp ?? []));
       }
       if (port) {
@@ -880,16 +1438,39 @@ function structuredPartPredicates(
       const dip = segs[1] ?? '';
       const port = segs[2] ?? '';
       if (sip) {
-        loose.push(ipLooseInLists(sip, [p.srcIp ?? []]));
+        loose.push(ipLooseInLists(sip, [p.srcIp ?? []], anyMode));
         strict.push(ipExactInList(sip, p.srcIp ?? []));
       }
       if (dip) {
-        loose.push(ipLooseInLists(dip, [p.dstIp ?? []]));
+        loose.push(ipLooseInLists(dip, [p.dstIp ?? []], anyMode));
         strict.push(ipExactInList(dip, p.dstIp ?? []));
       }
       if (port) {
         loose.push(portSegmentLoose(p, port, op));
         strict.push(portSegmentStrict(p, port, op));
+      }
+      break;
+    }
+    case 'fixed_quad': {
+      const ip0 = segs[0] ?? '';
+      const sip = segs[1] ?? '';
+      const dip = segs[2] ?? '';
+      const port = segs[3] ?? '';
+      if (ip0) {
+        loose.push(ipLooseInRow(ip0, p.srcIp ?? [], p.dstIp ?? [], anyMode));
+        strict.push(ipStrictInRow(ip0, p.srcIp ?? [], p.dstIp ?? []));
+      }
+      if (sip) {
+        loose.push(ipLooseInLists(sip, [p.srcIp ?? []], anyMode));
+        strict.push(ipExactInList(sip, p.srcIp ?? []));
+      }
+      if (dip) {
+        loose.push(ipLooseInLists(dip, [p.dstIp ?? []], anyMode));
+        strict.push(ipExactInList(dip, p.dstIp ?? []));
+      }
+      if (port) {
+        loose.push(portSegmentLoose(p, port, ''));
+        strict.push(portSegmentStrict(p, port, ''));
       }
       break;
     }
@@ -929,6 +1510,9 @@ function structuredPartPredicates(
       break;
     case 'desc':
       if (segs[0]) pushText(p.remark ?? '', segs[0]);
+      break;
+    case 'scoreLevel':
+      if (segs[0]) pushText(p.scoreLevelLabel ?? getPolicyScoreSnapshot(p).scoreLevelLabel, segs[0]);
       break;
     case 'optimizeType':
       if (segs[0]) pushText(rowOptimizeBlob(p), segs[0]);
@@ -985,7 +1569,8 @@ function rowMatchesNormalStructured(p: PolicyRow, params: SearchParams): boolean
   if (looseForPartial.length === 0 && !kw) return true;
 
   if (mode === 'partial') {
-    return looseForPartial.some(Boolean);
+    // 部分匹配：每个已填写条件都必须与对应字段有交叉（AND），而非任一命中即可（OR）
+    return looseForPartial.every(Boolean);
   }
   if (mode === 'exclude') {
     if (strictAll.length === 0) return true;
@@ -999,7 +1584,7 @@ function rowMatchesNormalStructured(p: PolicyRow, params: SearchParams): boolean
     if (strictAll.length === 0) return true;
     return strictAll.every(Boolean);
   }
-  return looseForPartial.some(Boolean);
+  return looseForPartial.every(Boolean);
 }
 
 /** 高级检索：名称 / ID / 区域，与普检相同的四种匹配语义（按词） */
@@ -1015,15 +1600,78 @@ function advancedFilterRow(p: PolicyRow, qLower: string, matchMode: SearchParams
 
   const ql = qLower.trim().toLowerCase();
   const strictNameId = name === ql || id === ql;
-  const looseAny = tokens.some(
-    (t) => name.includes(t) || id.includes(t) || sz.includes(t) || dz.includes(t)
-  );
   const looseAll = tokens.every((t) => combined.includes(t));
 
   if (mode === 'equal') return strictNameId;
   if (mode === 'exclude') return !looseAll;
   if (mode === 'fullInclude') return looseAll;
-  return looseAny;
+  // partial：每个输入条件都必须与对应字段有交叉
+  return looseAll;
+}
+
+/** 更多弹窗：是否至少有一项有值 */
+export function extraFiltersHasAny(f: SecurityPolicyExtraFilters | undefined): boolean {
+  if (!f) return false;
+  if (f.policyId?.trim()) return true;
+  if (f.policyName?.trim()) return true;
+  if (f.scoreLevelLabel) return true;
+  if (f.priority?.trim()) return true;
+  if (f.srcZones?.length) return true;
+  if (f.dstZones?.length) return true;
+  if (f.srcObjects?.length) return true;
+  if (f.dstObjects?.length) return true;
+  if (f.serviceObjects?.length) return true;
+  if (f.action) return true;
+  if (f.optimizeType?.trim()) return true;
+  if (f.status) return true;
+  if (f.archive?.trim()) return true;
+  return false;
+}
+
+function rowMatchesExtraFilters(p: PolicyRow, f: SecurityPolicyExtraFilters): boolean {
+  if (f.policyId?.trim() && !textIncludes(p.id, f.policyId.trim())) return false;
+  if (f.policyName?.trim() && !textIncludes(p.name, f.policyName.trim())) return false;
+  if (f.scoreLevelLabel) {
+    const lab = p.scoreLevelLabel ?? '';
+    if (lab !== f.scoreLevelLabel) return false;
+  }
+  if (f.priority?.trim()) {
+    const pr = String(p.priority);
+    if (!textIncludes(pr, f.priority.trim()) && pr !== f.priority.trim()) return false;
+  }
+  if (f.srcZones?.length && !f.srcZones.includes(p.srcZone)) return false;
+  if (f.dstZones?.length && !f.dstZones.includes(p.dstZone)) return false;
+  const srcList = p.srcIp ?? [];
+  if (f.srcObjects?.length) {
+    const hit = f.srcObjects.some((sel) => srcList.some((cell) => textIncludes(cell, sel) || cell === sel));
+    if (!hit) return false;
+  }
+  const dstList = p.dstIp ?? [];
+  if (f.dstObjects?.length) {
+    const hit = f.dstObjects.some((sel) => dstList.some((cell) => textIncludes(cell, sel) || cell === sel));
+    if (!hit) return false;
+  }
+  const svc = p.service ?? [];
+  if (f.serviceObjects?.length) {
+    const hit = f.serviceObjects.some((sel) => svc.some((cell) => textIncludes(cell, sel) || cell === sel));
+    if (!hit) return false;
+  }
+  if (f.action === 'allow' && p.action !== 'allow') return false;
+  if (f.action === 'deny' && p.action !== 'deny') return false;
+  if (f.status === 'enabled' && !p.enabled) return false;
+  if (f.status === 'disabled' && p.enabled) return false;
+  if (f.optimizeType?.trim()) {
+    const blob = [
+      ...(p.qualityFlags ?? []),
+      ...(p.riskFlags ?? []),
+      ...(p.lifecycleFlags ?? []),
+    ]
+      .map((k) => SECURITY_POLICY_SCORE_TYPE_META[k as SecurityPolicyScoreTypeKey]?.label ?? k)
+      .join(' ');
+    if (!textIncludes(blob, f.optimizeType.trim())) return false;
+  }
+  if (f.archive?.trim() && !textIncludes(p.archive ?? '', f.archive.trim())) return false;
+  return true;
 }
 
 function filterPolicies(list: PolicyRow[], params: SearchParams): PolicyRow[] {
@@ -1039,10 +1687,15 @@ function filterPolicies(list: PolicyRow[], params: SearchParams): PolicyRow[] {
     const kw = (params.normalKeyword ?? '').trim();
     const segHas = (params.normalSegmentValues ?? []).some((s) => (s ?? '').trim());
     const legacy = params.normalQueryText?.trim();
+    const extraOn = extraFiltersHasAny(params.extraFilters);
     if (kw || segHas) {
       result = result.filter((p) => rowMatchesNormalStructured(p, params));
     } else if (legacy) {
       result = result.filter((p) => rowMatchesNormalQuery(p, legacy, matchMode));
+    }
+    const extraFilters = params.extraFilters;
+    if (extraOn && extraFilters) {
+      result = result.filter((p) => rowMatchesExtraFilters(p, extraFilters));
     }
   } else if (params.queryText?.trim() && (params.searchMode === 'advanced' || params.searchMode == null)) {
     const q = params.queryText.trim().toLowerCase();
@@ -1051,12 +1704,6 @@ function filterPolicies(list: PolicyRow[], params: SearchParams): PolicyRow[] {
     result = result.filter((p) => rowMatchesNormalQuery(p, params.normalQueryText!.trim(), matchMode));
   } else if (params.policyNameOrId?.trim()) {
     result = result.filter((p) => rowMatchesNormalQuery(p, params.policyNameOrId!.trim(), matchMode));
-  }
-
-  if (params.anyMode === 'include') {
-    result = result.filter((p) => p.containsAny);
-  } else if (params.anyMode === 'exclude') {
-    result = result.filter((p) => !p.containsAny);
   }
 
   if (params.tagFilters?.length) {
@@ -1202,6 +1849,7 @@ function computeNormalFieldStatsLegacy(rows: PolicyRow[], query: string): Normal
   add('策略ID', (p) => p.id);
   add('设备名', (p) => p.deviceName);
   add('设备IP', (p) => p.deviceIp ?? '');
+  add('等级', (p) => p.scoreLevelLabel ?? getPolicyScoreSnapshot(p).scoreLevelLabel);
   add('优先级', (p) => String(p.priority));
   add('动作', (p) => p.action);
   add('源区域', (p) => p.srcZone);
@@ -1285,6 +1933,7 @@ export function policyRowMatchesFieldLabel(row: PolicyRow, label: string, query:
     策略ID: (p) => p.id,
     设备名: (p) => p.deviceName,
     设备IP: (p) => p.deviceIp ?? '',
+    等级: (p) => p.scoreLevelLabel ?? getPolicyScoreSnapshot(p).scoreLevelLabel,
     优先级: (p) => String(p.priority),
     动作: (p) => p.action,
     源区域: (p) => p.srcZone,

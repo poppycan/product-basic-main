@@ -90,6 +90,10 @@ const dstNewName = ref('');
 const dstNewIp = ref('');
 const dstRef = ref<string[]>([]);
 const dstZone = ref<string[]>([]);
+const dstDomain = ref('');
+const dstApps = ref<string[]>([]);
+const appPickerVisible = ref(false);
+const appTempValues = ref<string[]>([]);
 
 const svcNewName = ref('');
 const svcProtocol = ref<ServiceProtocol>('tcpudp');
@@ -115,6 +119,11 @@ const ZONE_TOOLTIP = '根据引用与新建对象计算，可手动调整。';
 const NEW_OBJECT_SRC_DST_TOOLTIP = 'IPv4/IPv6，支持范围与掩码；不填为 any';
 const NEW_OBJECT_SVC_TOOLTIP =
   '支持端口，端口1-端口2，多个用逗号分隔；若为ICMP则格式为前type后code逗号隔开，如15,0，不填为any';
+const DST_DOMAIN_TOOLTIP =
+  '域名与目的地址（除 any）、应用不可同时配置，若都输入域名>应用>目的地址，多个域名英文逗号隔开';
+const DST_APP_TOOLTIP =
+  '应用和域名、目的地址（除 any）不可同时配置，若都输入域名>应用>目的地址';
+const APP_OPTIONS = ['HTTP', 'HTTPS', 'SSH', 'MySQL', 'Redis', 'Oracle', 'Kafka', 'LDAP'];
 
 const hasMergeable = computed(() => props.mergeablePolicies.length > 0);
 
@@ -219,6 +228,8 @@ function resetFormFromRow() {
   dstNewIp.value = r.dst || '';
   dstRef.value = [];
   dstZone.value = [];
+  dstDomain.value = r.domainText?.trim() || '';
+  dstApps.value = r.appNames ? [...r.appNames] : [];
   const sp = parseServiceFromRow(r.service);
   svcNewName.value = '';
   svcProtocol.value = sp.protocol;
@@ -263,6 +274,31 @@ function zoneDisplay(zones: string[]) {
   return formatZoneLabel(zones);
 }
 
+function hasDomainOrApps() {
+  return Boolean(dstDomain.value.trim() || dstApps.value.length > 0);
+}
+
+function effectiveDstIp() {
+  if (hasDomainOrApps()) return 'any';
+  return dstNewIp.value.trim() || props.deviceRow?.dst || '';
+}
+
+function appDisplayText() {
+  if (!dstApps.value.length) return '';
+  return dstApps.value.join(', ');
+}
+
+function openAppPicker() {
+  if (!formEditable.value) return;
+  appTempValues.value = [...dstApps.value];
+  appPickerVisible.value = true;
+}
+
+function confirmAppPicker() {
+  dstApps.value = [...appTempValues.value];
+  appPickerVisible.value = false;
+}
+
 function openMergePicker() {
   if (!formEditable.value || !hasMergeable.value) return;
   mergeTempId.value = selectedMerge.value?.id ?? props.mergeablePolicies[0]?.id ?? null;
@@ -301,6 +337,9 @@ function generateCommand(): string {
     'src.zone': srcZone.value.join(','),
     'dst.newName': dstNewName.value,
     'dst.ip': dstNewIp.value,
+    'dst.domain': dstDomain.value,
+    'dst.apps': dstApps.value.join(','),
+    'dst.effectiveIp': effectiveDstIp(),
     'dst.ref': dstRef.value.join(','),
     'dst.zone': dstZone.value.join(','),
     'svc.newName': svcNewName.value,
@@ -344,8 +383,10 @@ function generateCommand(): string {
     `  区域: ${zoneDisplay(srcZone.value) || '—'}`,
     '',
     '【目的信息】',
+    `  域名: ${dstDomain.value || '—'}`,
+    `  应用: ${dstApps.value.join(', ') || '—'}`,
     `  新建对象名: ${dstNewName.value}`,
-    `  IP: ${dstNewIp.value}`,
+    `  IP: ${effectiveDstIp()}`,
     `  引用对象: ${dstRef.value.join(', ') || '—'}`,
     `  区域: ${zoneDisplay(dstZone.value) || '—'}`,
     '',
@@ -420,6 +461,8 @@ function applySyncFromCommand(text: string) {
   if (map['src.zone'] !== undefined) srcZone.value = map['src.zone'] ? map['src.zone'].split(',').filter(Boolean) : [];
   if (map['dst.newName'] !== undefined) dstNewName.value = map['dst.newName'];
   if (map['dst.ip'] !== undefined) dstNewIp.value = map['dst.ip'];
+  if (map['dst.domain'] !== undefined) dstDomain.value = map['dst.domain'];
+  if (map['dst.apps'] !== undefined) dstApps.value = map['dst.apps'] ? map['dst.apps'].split(',').filter(Boolean) : [];
   if (map['dst.ref'] !== undefined) dstRef.value = map['dst.ref'] ? map['dst.ref'].split(',').filter(Boolean) : [];
   if (map['dst.zone'] !== undefined) dstZone.value = map['dst.zone'] ? map['dst.zone'].split(',').filter(Boolean) : [];
   if (map['svc.newName'] !== undefined) svcNewName.value = map['svc.newName'];
@@ -503,8 +546,10 @@ function validate(): boolean {
       return false;
     }
     if (!hasRefOrNew(dstRef.value, dstNewName.value, dstNewIp.value)) {
+      if (!hasDomainOrApps()) {
       ElMessage.warning('目的信息为空，引用对象和新建对象至少输入一项！');
       return false;
+      }
     }
     if (!hasRefOrNew(svcRef.value, svcNewName.value, svcPort.value)) {
       ElMessage.warning('服务信息为空，引用对象和新建对象至少输入一项！');
@@ -542,6 +587,9 @@ function onFooterSave() {
   const payload: AdjustSavePayload = {
     execStatusTag: '待下发',
     execStatusTime: wasFailed ? '' : props.deviceRow.execStatusTime,
+    domainText: dstDomain.value.trim(),
+    appNames: [...dstApps.value],
+    effectiveDst: effectiveDstIp(),
   };
   emit('save', payload);
   visible.value = false;
@@ -714,6 +762,43 @@ function onFooterClose() {
               </ElFormItem>
 
               <div class="policy-adjust__block-title policy-adjust__block-title--bar">目的信息</div>
+              <ElFormItem>
+                <template #label>
+                  <span class="policy-adjust__label-inline">
+                    <span>域名配置项</span>
+                    <ElTooltip :content="DST_DOMAIN_TOOLTIP" placement="top">
+                      <span class="policy-adjust__icon-help-wrap" tabindex="-1">
+                        <ElIcon class="policy-adjust__field-help-icon"><QuestionFilled /></ElIcon>
+                      </span>
+                    </ElTooltip>
+                  </span>
+                </template>
+                <ElInput
+                  v-model="dstDomain"
+                  maxlength="255"
+                  show-word-limit
+                  placeholder="多个域名请用英文逗号分隔"
+                />
+              </ElFormItem>
+              <ElFormItem>
+                <template #label>
+                  <span class="policy-adjust__label-inline">
+                    <span>应用配置项</span>
+                    <ElTooltip :content="DST_APP_TOOLTIP" placement="top">
+                      <span class="policy-adjust__icon-help-wrap" tabindex="-1">
+                        <ElIcon class="policy-adjust__field-help-icon"><QuestionFilled /></ElIcon>
+                      </span>
+                    </ElTooltip>
+                  </span>
+                </template>
+                <ElInput
+                  class="policy-adjust__picker-input"
+                  :model-value="appDisplayText()"
+                  readonly
+                  placeholder="点击选择应用"
+                  @click="openAppPicker"
+                />
+              </ElFormItem>
               <ElFormItem class="policy-adjust__new-object-item">
                 <template #label>
                   <span class="policy-adjust__label-inline">
@@ -762,6 +847,7 @@ function onFooterClose() {
                   <ElOption v-for="z in ZONE_OPTIONS" :key="'d-' + z" :label="z" :value="z" />
                 </ElSelect>
                 <div v-if="zoneDisplay(dstZone)" class="policy-adjust__hint">{{ zoneDisplay(dstZone) }}</div>
+                <div v-if="hasDomainOrApps()" class="policy-adjust__hint">已配置域名或应用，目的 IP 将按 any 参与开通目标设备计算</div>
               </ElFormItem>
 
               <div class="policy-adjust__block-title policy-adjust__block-title--bar">服务信息</div>
@@ -919,6 +1005,18 @@ function onFooterClose() {
       <template #footer>
         <ElButton size="small" @click="topPolicyPickerVisible = false">取消</ElButton>
         <ElButton type="primary" size="small" @click="confirmTopPolicyPicker">确定</ElButton>
+      </template>
+    </ElDialog>
+
+    <ElDialog v-model="appPickerVisible" title="选择应用" width="480px" append-to-body align-center>
+      <ElCheckboxGroup v-model="appTempValues" class="policy-adjust__app-checks">
+        <div v-for="app in APP_OPTIONS" :key="app" class="policy-adjust__merge-row">
+          <ElCheckbox :label="app">{{ app }}</ElCheckbox>
+        </div>
+      </ElCheckboxGroup>
+      <template #footer>
+        <ElButton size="small" @click="appPickerVisible = false">取消</ElButton>
+        <ElButton type="primary" size="small" @click="confirmAppPicker">确定</ElButton>
       </template>
     </ElDialog>
   </ElDialog>
@@ -1291,5 +1389,11 @@ function onFooterClose() {
 
 .policy-adjust__merge-row {
   padding: 4px 0;
+}
+
+.policy-adjust__app-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 </style>

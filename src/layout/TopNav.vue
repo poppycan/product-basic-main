@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n';
 import { storeToRefs } from 'pinia';
 import { ArrowDown, Check, Grid, Search, User, SwitchButton } from '@element-plus/icons-vue';
 import { APP_BRAND, SUPPORTED_LANGUAGES } from '@/config/app';
-import { QUICK_LINKS } from '@/config/menu';
+import { QUICK_LINKS, SIDE_NAV_ITEMS, POLICY_CHANGE_SUB_ITEMS } from '@/config/menu';
 import { PRIMARY_COLORS, THEME_MODES, type PrimaryColorKey, type ThemeMode } from '@/config/theme';
 import { useAppStore } from '@/stores/app';
 import type { LocaleText, RoleDefinition } from '@/config/roles';
@@ -44,14 +44,99 @@ const quickLinks = QUICK_LINKS;
 const navRef = ref<HTMLElement | null>(null);
 const showSubsystems = ref(false);
 const showRoleSelector = ref(false);
-const showLanguagePanel = ref(false);
-const showAboutPanel = ref(false);
-const showThemePanel = ref(false);
+
 const showUserPanel = ref(false);
 const showSearchResults = ref(false);
 
 const searchQuery = ref('');
 const searchResults = ref<SearchResult[]>([]);
+
+/* ======= 功能快速搜索 ======= */
+const showFunctionSearch = ref(false);
+const functionSearchQuery = ref('');
+const functionSearchRef = ref<HTMLElement | null>(null);
+
+interface FunctionEntry {
+  id: string;
+  title: string;
+  path: string;
+}
+
+const functionSearchResults = ref<FunctionEntry[]>([]);
+
+/** 所有可导航的功能入口列表 */
+const functionEntries = computed<FunctionEntry[]>(() => {
+  const lang = currentLang.value;
+  const entries: FunctionEntry[] = [];
+
+  // 侧边导航项
+  SIDE_NAV_ITEMS.forEach((item) => {
+    entries.push({ id: item.id, title: item.title[lang] ?? item.title.zh, path: item.path });
+  });
+
+  // 策略变更子项
+  POLICY_CHANGE_SUB_ITEMS.forEach((item) => {
+    entries.push({ id: item.id, title: item.title[lang] ?? item.title.zh, path: item.path });
+  });
+
+  // 快速链接
+  QUICK_LINKS.forEach((item) => {
+    entries.push({ id: item.id, title: item.title[lang] ?? item.title.zh, path: item.path });
+  });
+
+  // 子系统顶部链接
+  if (currentSubsystem.value?.topNavLinks) {
+    currentSubsystem.value.topNavLinks.forEach((link) => {
+      const title = link.title[lang] ?? link.title.zh ?? '';
+      if (title) {
+        entries.push({ id: link.id, title, path: link.path });
+      }
+    });
+  }
+
+  return entries;
+});
+
+function updateFunctionSearchResults() {
+  const keyword = functionSearchQuery.value.trim().toLowerCase();
+  if (!keyword) {
+    functionSearchResults.value = [];
+    return;
+  }
+  functionSearchResults.value = functionEntries.value.filter((entry) =>
+    entry.title.toLowerCase().includes(keyword),
+  );
+}
+
+function handleFunctionSearchSelect(entry: FunctionEntry) {
+  closeOverlays();
+  showFunctionSearch.value = false;
+  functionSearchQuery.value = '';
+  functionSearchResults.value = [];
+  void router.push(entry.path);
+}
+
+function toggleFunctionSearch() {
+  const next = !showFunctionSearch.value;
+  closeOverlays();
+  showFunctionSearch.value = next;
+  if (next) {
+    // 聚焦输入框
+    setTimeout(() => functionSearchRef.value?.focus(), 50);
+  } else {
+    functionSearchQuery.value = '';
+    functionSearchResults.value = [];
+  }
+}
+
+function handleFunctionSearchBlur() {
+  // 延迟关闭以允许点击结果
+  setTimeout(() => {
+    showFunctionSearch.value = false;
+    functionSearchQuery.value = '';
+    functionSearchResults.value = [];
+  }, 200);
+}
 
 const currentLang = computed(() => language.value);
 const brandName = computed(
@@ -87,9 +172,6 @@ function formatRoleName(role: RoleDefinition | null) {
 function closeOverlays() {
   showSubsystems.value = false;
   showRoleSelector.value = false;
-  showLanguagePanel.value = false;
-  showAboutPanel.value = false;
-  showThemePanel.value = false;
   showUserPanel.value = false;
   showSearchResults.value = false;
 }
@@ -104,18 +186,6 @@ function toggleSubsystemPanel() {
   togglePanel(showSubsystems);
 }
 
-
-function toggleLanguagePanel() {
-  togglePanel(showLanguagePanel);
-}
-
-function toggleAboutPanel() {
-  togglePanel(showAboutPanel);
-}
-
-function toggleThemePanel() {
-  togglePanel(showThemePanel);
-}
 
 function toggleUserPanel() {
   togglePanel(showUserPanel);
@@ -533,67 +603,130 @@ onBeforeUnmount(() => {
         </div>
       </div> -->
 
-      <div class="language" @click.stop>
-        <ElButton size="small" plain @click="toggleLanguagePanel">
-          {{ currentLang === 'zh' ? '中文' : 'English' }}
-        </ElButton>
-        <div v-if="showLanguagePanel" class="popover language-popover">
-          <div class="language-popover__header">
-            {{ currentLang === 'zh' ? '选择语言' : 'Select Language' }}
-          </div>
-          <button
-            v-for="lang in SUPPORTED_LANGUAGES"
-            :key="lang.code"
-            type="button"
-            class="language-option"
-            :class="{ 'language-option--active': language === lang.code }"
-            @click="changeLanguage(lang.code)"
-          >
-            <span class="language-option__label">{{ lang.label }}</span>
-            <ElIcon v-if="language === lang.code" class="language-option__check">
-              <Check />
+      <!-- 功能快速搜索 -->
+      <div class="function-search" @click.stop>
+        <button
+          type="button"
+          class="function-search__trigger"
+          :class="{ 'function-search__trigger--active': showFunctionSearch }"
+          @click="toggleFunctionSearch"
+        >
+          <ElIcon class="function-search__icon">
+            <Search />
+          </ElIcon>
+        </button>
+        <div
+          v-if="showFunctionSearch"
+          class="function-search__dropdown"
+        >
+          <div class="function-search__input-shell">
+            <ElIcon class="function-search__input-icon">
+              <Search />
             </ElIcon>
-          </button>
-        </div>
-      </div>
-
-      <div class="about" @click.stop>
-        <ElButton size="small" plain @click="toggleAboutPanel">
-          {{ currentLang === 'zh' ? '关于' : 'About' }}
-        </ElButton>
-        <div v-if="showAboutPanel" class="popover about-popover">
-          <div class="about-popover__header">
-            {{ currentLang === 'zh' ? '关于系统' : 'About System' }}
+            <input
+              ref="functionSearchRef"
+              v-model="functionSearchQuery"
+              class="function-search__input"
+              type="text"
+              :placeholder="currentLang === 'zh' ? '搜索功能入口…' : 'Search functions…'"
+              @input="updateFunctionSearchResults"
+              @blur="handleFunctionSearchBlur"
+            />
           </div>
-          <button
-            type="button"
-            class="about-option"
-            @click="handleSystemInfo"
+          <div
+            v-if="functionSearchResults.length"
+            class="function-search__results"
           >
-            <span class="about-option__label">
-              {{ currentLang === 'zh' ? '系统信息' : 'System Info' }}
-            </span>
-          </button>
-          <button
-            type="button"
-            class="about-option"
-            @click="handleComponentList"
+            <button
+              v-for="entry in functionSearchResults"
+              :key="entry.id"
+              type="button"
+              class="function-search__result-item"
+              @mousedown.prevent="handleFunctionSearchSelect(entry)"
+            >
+              <span class="function-search__result-title">{{ entry.title }}</span>
+            </button>
+          </div>
+          <div
+            v-else-if="functionSearchQuery.trim() && !functionSearchResults.length"
+            class="function-search__empty"
           >
-            <span class="about-option__label">
-              {{ currentLang === 'zh' ? '系统组件清单' : 'Component List' }}
-            </span>
-          </button>
+            {{ currentLang === 'zh' ? '未匹配到功能' : 'No matches found' }}
+          </div>
         </div>
       </div>
 
-      <div class="theme" @click.stop>
-        <ElButton size="small" plain @click="toggleThemePanel">
-          {{ t('topNav.theme') }}
+      <div class="user" @click.stop>
+        <ElButton size="small" plain @click="toggleUserPanel">
+          <ElIcon style="margin-right: 6px;">
+            <User />
+          </ElIcon>
+          {{ currentUser }}
         </ElButton>
-        <div v-if="showThemePanel" class="popover theme-popover">
-          <div class="theme-section">
-            <div class="theme-section__label">{{ t('topNav.mode') }}</div>
-            <div class="theme-section__modes">
+        <div v-if="showUserPanel" class="popover user-popover">
+          <div class="user-popover__header">
+            <div class="user-popover__name">{{ currentUser }}</div>
+            <div class="user-popover__role">
+              {{ currentRole ? formatRoleName(currentRole) : (currentLang === 'zh' ? '未分配' : 'Unassigned') }}
+            </div>
+          </div>
+          <div class="user-popover__divider"></div>
+
+          <!-- 语言切换 -->
+          <div class="user-popover__section">
+            <div class="user-popover__section-title">
+              {{ currentLang === 'zh' ? '语言' : 'Language' }}
+            </div>
+            <button
+              v-for="lang in SUPPORTED_LANGUAGES"
+              :key="lang.code"
+              type="button"
+              class="user-option"
+              :class="{ 'user-option--active': language === lang.code }"
+              @click="changeLanguage(lang.code)"
+            >
+              <span class="user-option__label">{{ lang.label }}</span>
+              <ElIcon v-if="language === lang.code" class="user-option__check">
+                <Check />
+              </ElIcon>
+            </button>
+          </div>
+
+          <div class="user-popover__divider"></div>
+
+          <!-- 关于系统 -->
+          <div class="user-popover__section">
+            <div class="user-popover__section-title">
+              {{ currentLang === 'zh' ? '关于' : 'About' }}
+            </div>
+            <button
+              type="button"
+              class="user-option"
+              @click="handleSystemInfo"
+            >
+              <span class="user-option__label">
+                {{ currentLang === 'zh' ? '系统信息' : 'System Info' }}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="user-option"
+              @click="handleComponentList"
+            >
+              <span class="user-option__label">
+                {{ currentLang === 'zh' ? '系统组件清单' : 'Component List' }}
+              </span>
+            </button>
+          </div>
+
+          <div class="user-popover__divider"></div>
+
+          <!-- 主题设置 -->
+          <div class="user-popover__section">
+            <div class="user-popover__section-title">
+              {{ currentLang === 'zh' ? '主题' : 'Theme' }}
+            </div>
+            <div class="user-popover__modes">
               <button
                 v-for="mode in THEME_MODES"
                 :key="mode"
@@ -605,10 +738,7 @@ onBeforeUnmount(() => {
                 {{ t(`topNav.${mode}`) }}
               </button>
             </div>
-          </div>
-          <div class="theme-section">
-            <div class="theme-section__label">{{ t('topNav.colors') }}</div>
-            <div class="theme-section__colors">
+            <div class="user-popover__colors">
               <button
                 v-for="option in PRIMARY_COLORS"
                 :key="option.key"
@@ -631,34 +761,19 @@ onBeforeUnmount(() => {
                 </span>
               </button>
             </div>
-            <label class="theme-section__custom">
+            <label class="user-popover__custom-color">
               <span>{{ currentLang === 'zh' ? '自定义颜色' : 'Custom color' }}</span>
               <input
-                class="theme-section__color-input"
+                class="user-popover__color-input"
                 type="color"
                 :value="customPrimaryHex"
                 @input="handleCustomColorChange"
               />
             </label>
           </div>
-        </div>
-      </div>
 
-      <div class="user" @click.stop>
-        <ElButton size="small" plain @click="toggleUserPanel">
-          <ElIcon style="margin-right: 6px;">
-            <User />
-          </ElIcon>
-          {{ currentUser }}
-        </ElButton>
-        <div v-if="showUserPanel" class="popover user-popover">
-          <div class="user-popover__header">
-            <div class="user-popover__name">{{ currentUser }}</div>
-            <div class="user-popover__role">
-              {{ currentRole ? formatRoleName(currentRole) : (currentLang === 'zh' ? '未分配' : 'Unassigned') }}
-            </div>
-          </div>
           <div class="user-popover__divider"></div>
+
           <button
             type="button"
             class="user-option"
@@ -900,13 +1015,119 @@ onBeforeUnmount(() => {
 }
 
 .role,
-.quick-links,
-.language,
-.theme {
+.quick-links {
   position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+/* ======= 功能快速搜索 ======= */
+.function-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.function-search__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid rgba(102, 164, 232, 0.28);
+  background: rgba(7, 27, 46, 0.72);
+  color: rgba(238, 245, 255, 0.85);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.function-search__trigger:hover,
+.function-search__trigger--active {
+  background: rgba(7, 32, 54, 0.92);
+  border-color: rgba(128, 186, 244, 0.48);
+  color: #ffffff;
+}
+
+.function-search__icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.function-search__dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 300px;
+  border-radius: 16px;
+  border: 1px solid rgba(88, 150, 220, 0.28);
+  background: rgba(9, 28, 47, 0.96);
+  color: #f3f7ff;
+  backdrop-filter: blur(16px);
+  z-index: 170;
+  overflow: hidden;
+}
+
+.function-search__input-shell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(121, 171, 230, 0.15);
+}
+
+.function-search__input-icon {
+  font-size: 16px;
+  color: rgba(214, 231, 255, 0.6);
+  flex-shrink: 0;
+}
+
+.function-search__input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 14px;
+  color: #f3f7ff;
+}
+
+.function-search__input::placeholder {
+  color: rgba(202, 222, 248, 0.45);
+}
+
+.function-search__results {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 6px 0;
+}
+
+.function-search__result-item {
+  display: block;
+  width: 100%;
+  padding: 10px 16px;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.function-search__result-item:hover {
+  background: rgba(75, 135, 205, 0.15);
+}
+
+.function-search__result-title {
+  font-weight: 500;
+}
+
+.function-search__empty {
+  padding: 20px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: rgba(224, 236, 255, 0.5);
 }
 
 .quick-links__label,
@@ -1265,22 +1486,12 @@ onBeforeUnmount(() => {
   background: rgba(var(--primary-color-rgb, 0, 171, 121), 0.45);
 }
 
-.language-popover,
-.about-popover,
 .user-popover {
-  min-width: 200px;
+  min-width: 280px;
+  max-height: 80vh;
+  overflow-y: auto;
 }
 
-.language-popover__header,
-.about-popover__header {
-  font-size: 14px;
-  font-weight: 600;
-  margin-bottom: 12px;
-  color: #f6faff;
-}
-
-.language-option,
-.about-option,
 .user-option {
   width: 100%;
   display: flex;
@@ -1297,25 +1508,21 @@ onBeforeUnmount(() => {
   transition: all 0.2s ease;
 }
 
-.language-option:hover,
-.about-option:hover,
 .user-option:hover {
   background: rgba(75, 135, 205, 0.12);
   border-color: rgba(92, 155, 219, 0.3);
 }
 
-.language-option--active {
+.user-option--active {
   background: rgba(var(--primary-color-rgb, 0, 171, 121), 0.22);
   border-color: rgba(var(--primary-color-rgb, 0, 171, 121), 0.45);
 }
 
-.language-option__label,
-.about-option__label,
 .user-option__label {
   font-size: 13px;
 }
 
-.language-option__check {
+.user-option__check {
   color: var(--primary-color, #00ab79);
 }
 
@@ -1339,6 +1546,63 @@ onBeforeUnmount(() => {
   height: 1px;
   background: rgba(121, 171, 230, 0.22);
   margin: 0 0 8px 0;
+}
+
+.user-popover__section {
+  padding: 4px 0;
+}
+
+.user-popover__section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(215, 231, 255, 0.65);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: 6px 14px 8px;
+}
+
+.user-popover__modes {
+  display: flex;
+  gap: 8px;
+  padding: 4px 14px 10px;
+}
+
+.user-popover__modes .mode-button {
+  flex: 1;
+  padding: 6px 12px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.user-popover__colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 14px 10px;
+}
+
+.user-popover__colors .color-chip {
+  min-width: 44px;
+  padding: 10px 12px;
+  font-size: 11px;
+}
+
+.user-popover__custom-color {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px 10px;
+  color: rgba(221, 235, 255, 0.65);
+  font-size: 12px;
+}
+
+.user-popover__color-input {
+  width: 48px;
+  height: 26px;
+  border: 1px solid rgba(117, 180, 245, 0.25);
+  border-radius: 6px;
+  background: rgba(6, 25, 43, 0.9);
+  cursor: pointer;
 }
 
 .user-option__icon {

@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "updatedAt": "2026-04-17",
+  "updatedAt": "2026-04-29",
   "description": "首批页面与弹窗文档映射",
   "routes": [
     {
@@ -12,7 +12,40 @@
       "requirementDocPath": "docs/spec/policy-analysis/security-policy/requirements.md",
       "taskDocPath": "docs/spec/policy-analysis/security-policy/dev-tasks.md",
       "prototypeDocPath": "public/docs/pages/policy-analysis/security-policy.md",
-      "dialogs": []
+      "dialogs": [
+        {
+          "dialogKey": "policy-analysis-security-policy-score-report",
+          "requirementDocPath": "docs/spec/policy-analysis/security-policy/dialogs/policy-analysis-security-policy-score-report/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-analysis-security-policy-score-report.md"
+        },
+        {
+          "dialogKey": "policy-analysis-security-policy-optimize",
+          "requirementDocPath": "docs/spec/policy-analysis/security-policy/dialogs/policy-analysis-security-policy-optimize/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-analysis-security-policy-optimize.md"
+        }
+      ]
+    },
+    {
+      "routePath": "/policy-analysis/object-hosting",
+      "routeName": "policy-analysis-object-hosting",
+      "pageType": "feature",
+      "module": "policy-analysis",
+      "feature": "object-hosting",
+      "requirementDocPath": "docs/spec/policy-analysis/object-hosting/requirements.md",
+      "taskDocPath": "docs/spec/policy-analysis/object-hosting/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-analysis/object-hosting.md",
+      "dialogs": [
+        {
+          "dialogKey": "policy-analysis-object-hosting-create",
+          "requirementDocPath": "docs/spec/policy-analysis/object-hosting/dialogs/policy-analysis-object-hosting-create/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-analysis-object-hosting-create.md"
+        },
+        {
+          "dialogKey": "policy-analysis-object-hosting-pull",
+          "requirementDocPath": "docs/spec/policy-analysis/object-hosting/dialogs/policy-analysis-object-hosting-pull/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-analysis-object-hosting-pull.md"
+        }
+      ]
     },
     {
       "routePath": "/policy-analysis/hit-analysis",
@@ -44,6 +77,55 @@
           "dialogKey": "policy-change-open-adjust",
           "requirementDocPath": "docs/spec/policy-change/open/dialogs/policy-change-open-adjust/requirements.md",
           "prototypeDocPath": "public/docs/pages/dialogs/policy-change-open-adjust.md"
+        },
+        {
+          "dialogKey": "policy-change-open-issuance-config",
+          "requirementDocPath": "docs/spec/policy-change/open/dialogs/policy-change-open-issuance-config/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-change-open-issuance-config.md"
+        }
+      ]
+    },
+    {
+      "routePath": "/policy-change/inheritance",
+      "routeName": "policy-change-inheritance",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "inheritance",
+      "requirementDocPath": "docs/spec/policy-change/inheritance/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/inheritance/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change/inheritance.md",
+      "dialogs": [
+        {
+          "dialogKey": "policy-change-inheritance-add-task",
+          "requirementDocPath": "docs/spec/policy-change/inheritance/dialogs/policy-change-inheritance-add-task/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-change-inheritance-add-task.md"
+        },
+        {
+          "dialogKey": "policy-change-inheritance-task-detail",
+          "requirementDocPath": "docs/spec/policy-change/inheritance/dialogs/policy-change-inheritance-task-detail/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-change-inheritance-task-detail.md"
+        },
+        {
+          "dialogKey": "policy-change-inheritance-migrate-setting",
+          "requirementDocPath": "docs/spec/policy-change/inheritance/dialogs/policy-change-inheritance-migrate-setting/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-change-inheritance-migrate-setting.md"
+        }
+      ]
+    },
+    {
+      "routePath": "/policy-change/open-approval",
+      "routeName": "policy-change-open-approval",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "open-approval",
+      "requirementDocPath": "docs/spec/policy-change/open-approval/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/open/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change/open-approval.md",
+      "dialogs": [
+        {
+          "dialogKey": "policy-change-open-approval-process",
+          "requirementDocPath": "docs/spec/policy-change/open-approval/dialogs/policy-change-open-approval-process/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-change-open-approval-process.md"
         }
       ]
     },
@@ -63,6 +145,28 @@
           "prototypeDocPath": "public/docs/pages/dialogs/policy-change-nat-open-add.md"
         }
       ]
+    },
+    {
+      "routePath": "/policy-change/network-topology",
+      "routeName": "policy-change-network-topology",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "network-topology",
+      "requirementDocPath": "docs/spec/policy-change/network-topology/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/network-topology/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change/network-topology.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/policy-change/security-zone-management",
+      "routeName": "policy-change-security-zone-management",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "security-zone-management",
+      "requirementDocPath": "docs/spec/policy-change/security-zone-management/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/security-zone-management/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change/security-zone-management.md",
+      "dialogs": []
     },
     {
       "routePath": "/policy-change/open-detail",

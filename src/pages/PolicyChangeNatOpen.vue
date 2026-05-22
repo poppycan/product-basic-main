@@ -149,6 +149,26 @@ type StatKey = 'all' | 'incomplete' | 'completed' | 'cancelled';
 /** 设备树选中设备 id；null 表示不按设备过滤 */
 const selectedDeviceId = ref<string | null>(null);
 
+type DeviceBrand = 'hillstone' | 'huawei' | 'h3c' | 'other';
+
+function resolveDeviceBrandById(id: string | null | undefined): DeviceBrand {
+  if (!id) return 'other';
+  for (const g of mockDeviceTree) {
+    const d = g.children.find((c) => c.id === id);
+    if (!d) continue;
+    const source = `${d.model ?? ''} ${d.name ?? ''}`;
+    if (source.includes('山石')) return 'hillstone';
+    if (source.includes('新华三') || source.toUpperCase().includes('H3C')) return 'h3c';
+    if (source.includes('华为') || source.toUpperCase().includes('HUAWEI')) return 'huawei';
+    return 'other';
+  }
+  return 'other';
+}
+
+function currentFormDeviceBrand(): DeviceBrand {
+  return resolveDeviceBrandById(form.value.device?.id);
+}
+
 function deviceOptionFromTreeId(id: string | null): NatDeviceOption | null {
   if (!id) return null;
   for (const g of mockDeviceTree) {
@@ -171,7 +191,7 @@ const flatDeviceOptions = computed((): NatDeviceOption[] => {
 const NAT_MODE_OPTIONS: { label: string; value: NatMode }[] = [
   { label: 'SNAT', value: 'SNAT' },
   { label: 'DNAT', value: 'DNAT' },
-  { label: 'NAPT', value: 'DNAPT' },
+  { label: 'DNAPT', value: 'DNAPT' },
   { label: 'BNAT', value: 'BNAT' },
 ];
 
@@ -781,7 +801,7 @@ function showNaptSrcSupplement(mode: NatMode) {
 }
 
 function modeDisplayLabel(mode: NatMode): string {
-  return mode === 'DNAPT' ? 'NAPT' : mode;
+  return mode;
 }
 
 /** 列表「转换后源信息」首行：与表单 SNAT 转换方式文案一致 */
@@ -806,6 +826,8 @@ function dnatConvertLabel(c: NatDnatConvert): string {
 function refreshCommand() {
   const f = form.value;
   const lines: string[] = ['# NAT 命令预览（示例）', `mode ${f.mode}`, `type ${f.natType}`, `vr ${f.vr || '(未选)'}`];
+  if (f.customId.trim()) lines.push(`policy-id ${f.customId.trim()}`);
+  if (f.policyName.trim()) lines.push(`name ${f.policyName.trim()}`);
   if (f.device) lines.push(`device ${f.device.name} ${f.device.ip}`);
   if (showSrcBlock(f.mode)) {
     lines.push(`src-zone ${f.srcZone || 'any'}`, `src-ip ${f.srcIp || 'any'}`);
@@ -893,6 +915,7 @@ function listRowToForm(row: NatOpenListRow): NatOpenFormState {
     natType: row.natType,
     idMode: row.idMode,
     customId: row.idMode === 'custom' ? row.policyIdDisplay.replace(/^ID：/, '') : '',
+    policyName: row.policyName ?? '',
     vr: row.vr,
     srcZone: row.srcZone || 'any',
     srcIp: row.srcIp,
@@ -934,25 +957,40 @@ function showRollbackOp(s: NatExecStatus) {
 
 function validateForm(): boolean {
   const f = form.value;
+  const brand = currentFormDeviceBrand();
   if (!f.device) {
     ElMessage.warning('请选择设备');
     return false;
   }
-  if (!f.vr.trim()) {
-    ElMessage.warning('请选择 VR');
+  if (brand === 'hillstone' && !f.vr.trim()) {
+    ElMessage.warning('山石品牌必须选虚拟路由器！');
     return false;
   }
-  if (showSrcBlock(f.mode) && !validateNatIpFieldValue(f.srcIp)) {
-    ElMessage.warning('请正确填写源地址（对象 / 单 IP / IP 掩码）');
-    return false;
+  if (showSrcBlock(f.mode)) {
+    if (f.mode === 'DNAT') {
+      if (f.srcIp.trim() && !validateNatIpFieldValue(f.srcIp)) {
+        ElMessage.warning('请正确填写源地址（对象 / 单 IP / IP 掩码）');
+        return false;
+      }
+    } else if (!validateNatIpFieldValue(f.srcIp)) {
+      ElMessage.warning('请正确填写源地址（对象 / 单 IP / IP 掩码）');
+      return false;
+    }
   }
   if (f.mode === 'DNAPT' && f.srcIp.trim() && !validateNatIpFieldValue(f.srcIp)) {
     ElMessage.warning('请正确填写源地址');
     return false;
   }
-  if (showDstIp(f.mode) && !validateNatIpFieldValue(f.dstIp)) {
-    ElMessage.warning('请正确填写目的地址');
-    return false;
+  if (showDstIp(f.mode)) {
+    if (f.mode === 'SNAT') {
+      if (f.dstIp.trim() && !validateNatIpFieldValue(f.dstIp)) {
+        ElMessage.warning('请正确填写目的地址');
+        return false;
+      }
+    } else if (!validateNatIpFieldValue(f.dstIp)) {
+      ElMessage.warning('请正确填写目的地址');
+      return false;
+    }
   }
   if (showBnatIf(f.mode) && !f.bnatIf.trim()) {
     ElMessage.warning('请选择接口');
@@ -966,8 +1004,8 @@ function validateForm(): boolean {
     ElMessage.warning('请正确填写转换后目的地址');
     return false;
   }
-  if (f.idMode === 'custom' && !f.customId.trim()) {
-    ElMessage.warning('请填写自定义策略 ID');
+  if (brand === 'hillstone' && !f.customId.trim()) {
+    ElMessage.warning('山石品牌必须选配置ID！');
     return false;
   }
   if ((f.position === 'before' || f.position === 'after') && !f.positionRef.trim()) {
@@ -997,10 +1035,12 @@ function validateNatFormComplete(): boolean {
 function onSaveAdd() {
   if (!validateNatFormComplete()) return;
   const f = form.value;
+  const customId = f.customId.trim();
+  const effectiveIdMode = customId ? 'custom' : 'system';
   const id =
     editingRowId.value ?? `nat_${Date.now()}`;
   const policyIdDisplay =
-    f.idMode === 'system' ? '系统分配' : `ID：${f.customId.trim() || '自定义'}`;
+    customId ? `ID：${customId}` : '系统分配';
   const newRow: NatOpenListRow = {
     id,
     deviceId: f.device!.id,
@@ -1009,8 +1049,9 @@ function onSaveAdd() {
     deviceIp: f.device!.ip,
     mode: f.mode,
     natType: f.natType,
-    idMode: f.idMode,
+    idMode: effectiveIdMode,
     policyIdDisplay,
+    policyName: f.policyName.trim(),
     policySourcePreview: commandText.value,
     vr: f.vr,
     srcZone: f.srcZone || 'any',
@@ -1998,15 +2039,23 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
                   </ElRadio>
                 </ElRadioGroup>
               </ElFormItem>
-              <ElFormItem label="VR" required>
+              <ElFormItem>
+                <template #label>
+                  <span class="policy-nat-add__label-tip">
+                    虚拟路由
+                    <ElTooltip content="山石防火墙必须配置，非必填" placement="top" :show-after="200">
+                      <ElIcon class="policy-nat-add__help-icon"><QuestionFilled /></ElIcon>
+                    </ElTooltip>
+                  </span>
+                </template>
                 <NatTablePickerField
                   v-model="form.vr"
                   :rows="vrPickerRows"
                   row-key="name"
                   display-key="name"
-                  :columns="[{ prop: 'name', label: 'VR 名称', minWidth: 160 }]"
-                  placeholder="点击选择 VR"
-                  dialog-title="选择 VR"
+                  :columns="[{ prop: 'name', label: '虚拟路由名称', minWidth: 160 }]"
+                  placeholder="点击选择虚拟路由"
+                  dialog-title="选择虚拟路由"
                   :search-keys="['name']"
                   :disabled="editFormReadonly"
                 />
@@ -2037,7 +2086,7 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
                     :disabled="editFormReadonly"
                   />
                 </ElFormItem>
-                <ElFormItem label="源地址" required>
+                <ElFormItem label="源IP" :required="form.mode !== 'DNAT'">
                   <NatIpKindField v-model="form.srcIp" :disabled="editFormReadonly" />
                 </ElFormItem>
               </template>
@@ -2065,7 +2114,7 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
                     :disabled="editFormReadonly"
                   />
                 </ElFormItem>
-                <ElFormItem label="源地址">
+                <ElFormItem label="源IP">
                   <NatIpKindField v-model="form.srcIp" :disabled="editFormReadonly" />
                 </ElFormItem>
               </template>
@@ -2094,7 +2143,7 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
                   />
                 </ElFormItem>
               </template>
-              <ElFormItem v-if="showDstIp(form.mode)" label="目的地址" required>
+              <ElFormItem v-if="showDstIp(form.mode)" label="目的IP" :required="form.mode !== 'SNAT'">
                 <NatIpKindField v-model="form.dstIp" :disabled="editFormReadonly" />
               </ElFormItem>
 
@@ -2276,7 +2325,15 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
                 </div>
               </ElFormItem>
 
-              <ElFormItem label="ID" required>
+              <ElFormItem>
+                <template #label>
+                  <span class="policy-nat-add__label-tip">
+                    ID
+                    <ElTooltip content="山石防火墙必须配置" placement="top" :show-after="200">
+                      <ElIcon class="policy-nat-add__help-icon"><QuestionFilled /></ElIcon>
+                    </ElTooltip>
+                  </span>
+                </template>
                 <div class="policy-nat-add__id-row">
                   <ElRadioGroup v-model="form.idMode" class="policy-nat-add__id-radios">
                     <ElRadio label="system">系统分配</ElRadio>
@@ -2291,6 +2348,25 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
                     :disabled="editFormReadonly"
                   />
                 </div>
+              </ElFormItem>
+
+              <ElFormItem>
+                <template #label>
+                  <span class="policy-nat-add__label-tip">
+                    名称
+                    <ElTooltip content="华为，新华三必须配置" placement="top" :show-after="200">
+                      <ElIcon class="policy-nat-add__help-icon"><QuestionFilled /></ElIcon>
+                    </ElTooltip>
+                  </span>
+                </template>
+                <ElInput
+                  v-model="form.policyName"
+                  maxlength="63"
+                  show-word-limit
+                  placeholder="请输入名称"
+                  clearable
+                  :disabled="editFormReadonly"
+                />
               </ElFormItem>
 
               <ElFormItem label="描述">
