@@ -1,5 +1,6 @@
 @import './theme.css';
 @import './table-list.css';
+@import './keyword-suggest.css';
 
 /* 全局：固定高度/宽度，随窗口自适应，避免整页出现滚动条 */
 html,
@@ -20,6 +21,78 @@ body {
   overflow: hidden;
 }
 
+/* 设计稿「标签」画板：标签字号 13px（覆盖 EP 默认 12px）、大号标签 28px */
+:root {
+  --el-tag-font-size: 13px;
+}
+/* EP 在 .el-tag 元素上自带 --el-tag-font-size:12px，会覆盖 :root 继承值，需同层级覆写 */
+.el-tag {
+  --el-tag-font-size: 13px;
+  height: 20px;
+}
+.el-tag--large {
+  height: 28px;
+  line-height: 20px;
+}
+
+/* 等级标签四档配色（高/中/低与安全策略评分标签 .policy-score-tag 保持一致，单一配色源） */
+.el-tag.level-tag--high {
+  --el-tag-bg-color: rgba(188, 0, 4, 0.1);
+  --el-tag-border-color: rgba(188, 0, 4, 0.28);
+  --el-tag-text-color: #bc0004;
+  --el-tag-hover-color: rgba(188, 0, 4, 0.1);
+  background-color: rgba(188, 0, 4, 0.1);
+  border-color: rgba(188, 0, 4, 0.28);
+  color: #bc0004;
+}
+.el-tag.level-tag--medium {
+  --el-tag-bg-color: rgba(250, 63, 63, 0.1);
+  --el-tag-border-color: rgba(250, 63, 63, 0.28);
+  --el-tag-text-color: #fa3f3f;
+  --el-tag-hover-color: rgba(250, 63, 63, 0.1);
+  background-color: rgba(250, 63, 63, 0.1);
+  border-color: rgba(250, 63, 63, 0.28);
+  color: #fa3f3f;
+}
+.el-tag.level-tag--low {
+  --el-tag-bg-color: rgba(255, 139, 55, 0.12);
+  --el-tag-border-color: rgba(255, 139, 55, 0.3);
+  --el-tag-text-color: #ff8b37;
+  --el-tag-hover-color: rgba(255, 139, 55, 0.12);
+  background-color: rgba(255, 139, 55, 0.12);
+  border-color: rgba(255, 139, 55, 0.3);
+  color: #ff8b37;
+}
+
+/* 已退回标签：色号 #5F5C70（中性色3），字体=色号，背景=10%，边框=28% */
+.el-tag.status-tag--timeout-returned {
+  --el-tag-bg-color: rgba(95, 92, 112, 0.1);
+  --el-tag-border-color: rgba(95, 92, 112, 0.28);
+  --el-tag-text-color: #5f5c70;
+  --el-tag-hover-color: rgba(95, 92, 112, 0.1);
+  background-color: rgba(95, 92, 112, 0.1);
+  border-color: rgba(95, 92, 112, 0.28);
+  color: #5f5c70;
+}
+
+/* 滑块开关：关闭/停用态颜色 #FA3F3F（!important 防止被 EP 后加载的 .el-switch 默认值覆盖） */
+.el-switch {
+  --el-switch-off-color: #fa3f3f !important;
+}
+
+/* 设计稿「下拉框」画板：选中项文字色随三套配色（无设计稿时回落 EP 主色） */
+.el-select-dropdown__item.selected {
+  color: var(--select-option-selected-color, var(--el-color-primary));
+}
+
+/* 设计稿「按钮」画板：主要按钮禁用背景随三套配色（无设计稿时回落 EP light-5） */
+.el-button--primary.is-disabled,
+.el-button--primary.is-disabled:hover,
+.el-button--primary.is-disabled:active {
+  background-color: var(--button-primary-disabled-bg, var(--el-color-primary-light-5));
+  border-color: var(--button-primary-disabled-bg, var(--el-color-primary-light-5));
+}
+
 .el-button.is-plain.is-primary {
   border-color: var(--primary-color);
   color: var(--primary-color);
@@ -27,4 +100,18 @@ body {
 
 [class*='el-button'].is-plain.is-primary:hover {
   background-color: rgba(var(--primary-color-rgb), 0.12);
+}
+
+/* 列设置 & 排序设置浮窗：强制白色主题背景（覆盖 DeviceOverview 等页面的深色 popover 全局样式） */
+.el-popper.is-light.column-setting-popper,
+.el-popper.is-light.sort-setting-popper {
+  background: #ffffff !important;
+  border-color: #ebeef5 !important;
+  color: #303133 !important;
+}
+
+.el-popper.is-light.column-setting-popper .el-popper__arrow::before,
+.el-popper.is-light.sort-setting-popper .el-popper__arrow::before {
+  background: #ffffff !important;
+  border-color: #ebeef5 !important;
 }

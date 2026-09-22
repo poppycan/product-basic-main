@@ -38,11 +38,14 @@ import PageContent from '@/components/PageContent.vue';
 import DialogPrototypeDoc from '@/components/DialogPrototypeDoc.vue';
 import DeviceManagementHeaderActions from '@/components/DeviceManagementHeaderActions.vue';
 import DeviceTreeLayoutShell from '@/components/DeviceTreeLayoutShell.vue';
-import DeviceGroupPanel, { type DeviceGroupMeta } from '@/components/DeviceGroupPanel.vue';
+import DeviceTreeMultiple from '@/components/设备树.复选.vue';
+import type { DeviceGroupMeta } from '@/components/DeviceGroupPanel.vue';
 import TableColumnSettingPopover from '@/components/TableColumnSettingPopover.vue';
 import { useTableColumnSettings } from '@/composables/useTableColumnSettings';
 import SelectDialogPicker from '@/components/选择弹窗.vue';
 import type { ColumnDef } from '@/types/table-column-setting';
+import type { DeviceGroup, FirewallDevice } from '@/types/security-policy';
+import type { DeviceType } from '@/types/security-policy';
 import firewallIconUrl from '@/assets/icons/防火墙@2x.png';
 import '@/styles/table-list.css';
 
@@ -96,10 +99,7 @@ const DEVICE_MGMT_DEFAULT_COLUMN_DEFS: ColumnDef[] = [
   { key: 'operation', label: '操作', visible: true, fixed: 'right', order: 6 },
 ];
 
-const DEFAULT_GROUP_ID = 'group-default';
-
 const groupMetas = ref<DeviceGroupMeta[]>([
-  { id: DEFAULT_GROUP_ID, name: '默认组', isDefault: true, createdAt: 0, remark: '系统内置默认组' },
   { id: 'group-east', name: '华东区设备组', createdAt: Date.now() - 8 * 3600 * 1000 },
   { id: 'group-bj', name: '核心区设备组', createdAt: Date.now() - 4 * 3600 * 1000 },
 ]);
@@ -159,7 +159,7 @@ const devices = ref<DeviceRow[]>([
     ip: '192.168.30.7',
     enabled: true,
     type: 'load-balance',
-    groupId: DEFAULT_GROUP_ID,
+    groupId: '',
     fetchMethod: 'import',
     remark: '电商入口',
     analysisFlags: ['策略分析', 'NAT下发'],
@@ -171,7 +171,7 @@ const devices = ref<DeviceRow[]>([
     ip: '10.10.10.9',
     enabled: true,
     type: 'other',
-    groupId: DEFAULT_GROUP_ID,
+    groupId: '',
     fetchMethod: 'local',
     remark: '其它设备',
     analysisFlags: ['策略下发'],
@@ -179,10 +179,58 @@ const devices = ref<DeviceRow[]>([
   },
 ]);
 
-const selectedGroupId = ref<string | null>(null);
+const selectedDeviceIds = ref<string[]>([]);
 const selectedRows = ref<DeviceRow[]>([]);
 const currentPage = ref(1);
 const pageSize = ref(10);
+
+/** 将本地 groupMetas + devices 转换为 DeviceGroup[]，供设备树组件使用 */
+const deviceGroupsForTree = computed<DeviceGroup[]>(() => {
+  return groupMetas.value.map((g) => ({
+    id: g.id,
+    name: g.name,
+    isDefault: g.isDefault,
+    remark: g.remark,
+    children: devices.value
+      .filter((d) => d.groupId === g.id)
+      .map((d) =>
+        ({
+          id: d.id,
+          name: d.name,
+          ip: d.ip,
+          enabled: d.enabled,
+          policyTotal: 0,
+          problemCount: 0,
+          deviceType: d.type as DeviceType,
+          model: d.model,
+          fetchMode: d.fetchMethod,
+          remark: d.remark,
+        } as FirewallDevice),
+      ),
+  }));
+});
+
+/** 无组设备（groupId 不在任何设备组内的设备） */
+const ungroupedDevicesForTree = computed<FirewallDevice[]>(() => {
+  const groupIds = new Set(groupMetas.value.map((g) => g.id));
+  return devices.value
+    .filter((d) => !groupIds.has(d.groupId))
+    .map(
+      (d) =>
+        ({
+          id: d.id,
+          name: d.name,
+          ip: d.ip,
+          enabled: d.enabled,
+          policyTotal: 0,
+          problemCount: 0,
+          deviceType: d.type as DeviceType,
+          model: d.model,
+          fetchMode: d.fetchMethod,
+          remark: d.remark,
+        } as FirewallDevice),
+    );
+});
 
 const deviceMgmtColumnSettings = reactive(
   useTableColumnSettings(DEVICE_MGMT_DEFAULT_COLUMN_DEFS, {
@@ -212,23 +260,10 @@ const typeTagMeta: Array<{ key: DeviceRow['type']; label: string; type: 'success
   { key: 'other', label: '其它', type: 'info' },
 ];
 
-function normalizeGroupMembership() {
-  const groupIdSet = new Set(groupMetas.value.map((g) => g.id));
-  for (const d of devices.value) {
-    if (!groupIdSet.has(d.groupId)) d.groupId = DEFAULT_GROUP_ID;
-  }
-}
-
-const countByGroup = computed(() => {
-  const out: Record<string, number> = {};
-  for (const g of groupMetas.value) out[g.id] = 0;
-  for (const d of devices.value) out[d.groupId] = (out[d.groupId] ?? 0) + 1;
-  return out;
-});
-
 const scopedByGroup = computed(() => {
-  if (!selectedGroupId.value) return devices.value;
-  return devices.value.filter((d) => d.groupId === selectedGroupId.value);
+  if (!selectedDeviceIds.value.length) return devices.value;
+  const idSet = new Set(selectedDeviceIds.value);
+  return devices.value.filter((d) => idSet.has(d.id));
 });
 
 const typeStats = computed(() => {
@@ -295,62 +330,10 @@ function onSelectionChange(rows: DeviceRow[]) {
   selectedRows.value = rows;
 }
 
-function handleAddGroup(payload: { name: string; remark: string }) {
-  const name = payload.name.trim();
-  if (!name) {
-    ElMessage.warning('请输入组名称');
-    return;
-  }
-  if (groupMetas.value.some((g) => g.name === name)) {
-    ElMessage.warning('组名称不能重复');
-    return;
-  }
-  groupMetas.value.push({
-    id: `group-${Date.now()}`,
-    name,
-    remark: payload.remark,
-    createdAt: Date.now(),
-  });
-  ElMessage.success('新增设备组成功');
-}
-
-function handleEditGroup(payload: { id: string; name: string; remark: string }) {
-  const idx = groupMetas.value.findIndex((g) => g.id === payload.id);
-  if (idx < 0) return;
-  if (groupMetas.value.some((g) => g.id !== payload.id && g.name === payload.name)) {
-    ElMessage.warning('组名称不能重复');
-    return;
-  }
-  const targetGroup = groupMetas.value[idx];
-  if (!targetGroup) return;
-  targetGroup.name = payload.name;
-  targetGroup.remark = payload.remark;
-  ElMessage.success('编辑设备组成功');
-}
-
-function handleDeleteGroup(groupId: string) {
-  if (groupId === DEFAULT_GROUP_ID) return;
-  for (const d of devices.value) {
-    if (d.groupId === groupId) d.groupId = DEFAULT_GROUP_ID;
-  }
-  groupMetas.value = groupMetas.value.filter((g) => g.id !== groupId);
-  if (selectedGroupId.value === groupId) selectedGroupId.value = null;
-  ElMessage.success('删除设备组成功，设备已归入默认组');
-}
-
-function handleManageGroups() {
-  ElMessage.info('设备组管理页面 URL 占位');
-}
-
-function handleRefreshGroups() {
-  normalizeGroupMembership();
-  ElMessage.success('设备组已刷新');
-}
-
 const addDeviceVisible = ref(false);
-const addDeviceTargetGroupId = ref<string>(DEFAULT_GROUP_ID);
+const addDeviceTargetGroupId = ref<string>('');
 
-function openAddDeviceDialog(groupId = DEFAULT_GROUP_ID) {
+function openAddDeviceDialog(groupId = '') {
   addDeviceTargetGroupId.value = groupId;
   addDeviceVisible.value = true;
 }
@@ -815,17 +798,11 @@ function openRowAction(title: string) {
         :tree-width="260"
       >
         <template #tree>
-          <DeviceGroupPanel
-            v-model="selectedGroupId"
-            :groups="groupMetas"
-            :count-by-group="countByGroup"
-            title="设备组"
-            @add-group="handleAddGroup"
-            @edit-group="handleEditGroup"
-            @delete-group="handleDeleteGroup"
-            @add-device="openAddDeviceDialog"
-            @manage-groups="handleManageGroups"
-            @refresh="handleRefreshGroups"
+          <DeviceTreeMultiple
+            v-model:selected-ids="selectedDeviceIds"
+            :groups="deviceGroupsForTree"
+            :ungrouped-devices="ungroupedDevicesForTree"
+            title="设备"
           />
         </template>
         <div class="device-management-page__main">
@@ -887,7 +864,7 @@ function openRowAction(title: string) {
                 </div>
               </div>
             </ElPopover>
-            <ElButton type="primary" class="policy-open__btn-primary" @click="applyQuery">查询</ElButton>
+            <ElButton class="policy-open__btn-primary" @click="applyQuery">查询</ElButton>
             <ElButton class="policy-open__btn-reset" @click="resetQuery">重置</ElButton>
           </div>
 
@@ -1202,7 +1179,7 @@ function openRowAction(title: string) {
       </template>
     </ElDialog>
 
-    <ElDialog v-model="batchDevicePickerVisible" width="760px">
+    <ElDialog v-model="batchDevicePickerVisible" width="800px">
       <template #header="{ titleId, titleClass }">
         <div class="dialog-title-with-doc">
           <span :id="titleId" :class="titleClass">选择设备</span>

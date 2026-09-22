@@ -3,11 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { storeToRefs } from 'pinia';
-import { ArrowDown, Check, Grid, Search, User, SwitchButton } from '@element-plus/icons-vue';
+import { ArrowDown, Check, Grid, Search, User, SwitchButton, Aim, Notebook } from '@element-plus/icons-vue';
 import { APP_BRAND, SUPPORTED_LANGUAGES } from '@/config/app';
 import { QUICK_LINKS, SIDE_NAV_ITEMS, POLICY_CHANGE_SUB_ITEMS } from '@/config/menu';
 import { PRIMARY_COLORS, THEME_MODES, type PrimaryColorKey, type ThemeMode } from '@/config/theme';
 import { useAppStore } from '@/stores/app';
+import { useUiSpecInspector } from '@/composables/useUiSpecInspector';
 import type { LocaleText, RoleDefinition } from '@/config/roles';
 import type { SubsystemDefinition } from '@/config/subsystems';
 import logo from '@/assets/vue.svg';
@@ -51,11 +52,13 @@ const showSearchResults = ref(false);
 const searchQuery = ref('');
 const searchResults = ref<SearchResult[]>([]);
 
+/* ======= UI 规范校验 ======= */
+const { enabled: uiSpecEnabled, toggle: toggleUiSpec, openUiSpecDoc } = useUiSpecInspector();
+
 /* ======= 功能快速搜索 ======= */
 const showFunctionSearch = ref(false);
 const functionSearchQuery = ref('');
 const functionSearchRef = ref<HTMLElement | null>(null);
-
 interface FunctionEntry {
   id: string;
   title: string;
@@ -93,6 +96,30 @@ const functionEntries = computed<FunctionEntry[]>(() => {
       }
     });
   }
+
+  // 策略分析子页面
+  const POLICY_ANALYSIS_SUB_PAGES: Array<{ id: string; titleZh: string; titleEn: string; path: string }> = [
+    { id: 'security-policy',        titleZh: '安全策略',       titleEn: 'Security Policy',        path: '/policy-analysis/security-policy' },
+    { id: 'object-hosting',         titleZh: '对象托管',       titleEn: 'Object Hosting',         path: '/policy-analysis/object-hosting' },
+    { id: 'optimize-log',           titleZh: '优化日志',       titleEn: 'Optimize Log',           path: '/policy-analysis/optimize-log' },
+    { id: 'optimize-whitelist',     titleZh: '优化加白名单',   titleEn: 'Optimize Whitelist',     path: '/policy-analysis/optimize-whitelist' },
+    { id: 'firewall-device-mgmt',   titleZh: '防火墙设备管理', titleEn: 'Firewall Device Mgmt',   path: '/policy-analysis/firewall-device-management' },
+  ];
+  POLICY_ANALYSIS_SUB_PAGES.forEach((p) => {
+    entries.push({ id: p.id, title: lang === 'en' ? p.titleEn : p.titleZh, path: p.path });
+  });
+
+  // 策略变更缺失子页面
+  const POLICY_CHANGE_EXTRA_PAGES: Array<{ id: string; titleZh: string; titleEn: string; path: string }> = [
+    { id: 'policy-open-approval',         titleZh: '下发审批',     titleEn: 'Open Approval',         path: '/policy-change/open-approval' },
+    { id: 'policy-inheritance',           titleZh: '策略继承',     titleEn: 'Policy Inheritance',    path: '/policy-change/inheritance' },
+    { id: 'policy-network-topology',      titleZh: '网络拓扑',     titleEn: 'Network Topology',      path: '/policy-change/network-topology' },
+    { id: 'policy-security-zone-mgmt',    titleZh: '安全域管理',   titleEn: 'Security Zone Mgmt',    path: '/policy-change/security-zone-management' },
+    { id: 'policy-nat-open',              titleZh: 'NAT开通',      titleEn: 'NAT Open',              path: '/policy-change/nat-open' },
+  ];
+  POLICY_CHANGE_EXTRA_PAGES.forEach((p) => {
+    entries.push({ id: p.id, title: lang === 'en' ? p.titleEn : p.titleZh, path: p.path });
+  });
 
   return entries;
 });
@@ -603,6 +630,38 @@ onBeforeUnmount(() => {
         </div>
       </div> -->
 
+      <!-- 全局 UI 规范文档(点击弹出完整《中心组件UI规范.md》) -->
+      <ElTooltip content="全局UI规范" placement="bottom">
+        <button
+          type="button"
+          class="ui-spec-toggle ui-spec-toggle--icon"
+          aria-label="全局UI规范"
+          @click="openUiSpecDoc"
+        >
+          <ElIcon class="ui-spec-toggle__icon">
+            <Notebook />
+          </ElIcon>
+        </button>
+      </ElTooltip>
+
+      <!-- UI 规范校验(开启后 hover 页面元素显示对应规范段落) -->
+      <button
+        type="button"
+        class="ui-spec-toggle"
+        :class="{ 'ui-spec-toggle--active': uiSpecEnabled }"
+        :title="
+          uiSpecEnabled
+            ? '点击关闭 UI 规范校验(Esc)'
+            : '点击开启 UI 规范校验,开启后 hover 页面元素查看对应规范段落'
+        "
+        @click="toggleUiSpec"
+      >
+        <ElIcon class="ui-spec-toggle__icon">
+          <Aim />
+        </ElIcon>
+        <span class="ui-spec-toggle__label">UI 规范校验</span>
+      </button>
+
       <!-- 功能快速搜索 -->
       <div class="function-search" @click.stop>
         <button
@@ -642,7 +701,7 @@ onBeforeUnmount(() => {
               :key="entry.id"
               type="button"
               class="function-search__result-item"
-              @mousedown.prevent="handleFunctionSearchSelect(entry)"
+              @click="handleFunctionSearchSelect(entry)"
             >
               <span class="function-search__result-title">{{ entry.title }}</span>
             </button>
@@ -1020,6 +1079,47 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+/* ======= UI 规范校验 ======= */
+.ui-spec-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  margin-right: 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(102, 164, 232, 0.28);
+  background: rgba(7, 27, 46, 0.72);
+  color: rgba(238, 245, 255, 0.85);
+  cursor: pointer;
+  transition: all 0.2s ease;
+  font-size: 13px;
+}
+
+.ui-spec-toggle:hover {
+  background: rgba(7, 32, 54, 0.92);
+  border-color: rgba(128, 186, 244, 0.48);
+  color: #ffffff;
+}
+
+.ui-spec-toggle--active,
+.ui-spec-toggle--active:hover {
+  background: rgba(var(--primary-color-rgb, 0, 171, 121), 0.22);
+  border-color: rgba(var(--primary-color-rgb, 0, 171, 121), 0.65);
+  color: var(--primary-color, #00ab79);
+}
+
+.ui-spec-toggle__icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.ui-spec-toggle--icon {
+  width: 36px;
+  padding: 0;
+  justify-content: center;
 }
 
 /* ======= 功能快速搜索 ======= */

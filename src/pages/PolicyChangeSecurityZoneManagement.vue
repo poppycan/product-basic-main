@@ -578,7 +578,7 @@ async function doExport(scope: ScopeType) {
             </div>
           </div>
         </ElPopover>
-        <ElButton type="primary" class="sz-page__btn-primary" @click="applyQuery">查询</ElButton>
+        <ElButton class="sz-page__btn-primary" @click="applyQuery">查询</ElButton>
         <ElButton class="sz-page__btn-reset" @click="resetQuery">重置</ElButton>
       </div>
 

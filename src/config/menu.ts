@@ -23,26 +23,17 @@ export function resolveMenuIcon(fileName: string): string {
   return new URL(`../assets/icons/${fileName}`, import.meta.url).href;
 }
 
-/** 左侧默认展示的菜单项数（策略台账到业务性能共 8 项，第 9 位为「更多」） */
+/** 左侧默认展示的菜单项数 */
 export const DEFAULT_VISIBLE_MENU_COUNT = 8;
 
 export const SIDE_NAV_ITEMS: SideNavItem[] = [
   {
-    id: 'policy-ledger',
-    path: '/policy-ledger',
-    iconSrc: resolveMenuIcon('报表@2x.png'),
-    title: {
-      zh: '策略台账',
-      en: 'Policy Ledger',
-    },
-  },
-  {
-    id: 'task-management',
-    path: '/task-management',
+    id: 'device-overview',
+    path: '/device-overview',
     iconSrc: resolveMenuIcon('概览@2x.png'),
     title: {
-      zh: '任务管理',
-      en: 'Task Management',
+      zh: '硬件监控',
+      en: 'Hardware Monitoring',
     },
   },
   {
@@ -64,12 +55,21 @@ export const SIDE_NAV_ITEMS: SideNavItem[] = [
     },
   },
   {
-    id: 'work-order-management',
-    path: '/work-order-management',
+    id: 'new-change',
+    path: '/new-change',
+    iconSrc: resolveMenuIcon('概览@2x.png'),
+    title: {
+      zh: '新变更',
+      en: 'New Change',
+    },
+  },
+  {
+    id: 'hit-analysis',
+    path: '/hit-analysis',
     iconSrc: resolveMenuIcon('报表@2x.png'),
     title: {
-      zh: '工单管理',
-      en: 'Work Order Management',
+      zh: '命中分析',
+      en: 'Hit Analysis',
     },
   },
   {
@@ -83,11 +83,47 @@ export const SIDE_NAV_ITEMS: SideNavItem[] = [
   },
   {
     id: 'backup-management',
-    path: '/backup-management',
+    path: '/device-config-backup',
     iconSrc: resolveMenuIcon('报表@2x.png'),
     title: {
       zh: '备份管理',
       en: 'Backup Management',
+    },
+  },
+  {
+    id: 'device-management',
+    path: '/device-management',
+    iconSrc: resolveMenuIcon('报表@2x.png'),
+    title: {
+      zh: '设备管理',
+      en: 'Device Management',
+    },
+  },
+  {
+    id: 'asset-inventory',
+    path: '/asset-inventory',
+    iconSrc: resolveMenuIcon('资产梳理@2x.png'),
+    title: {
+      zh: '资产梳理',
+      en: 'Asset Inventory',
+    },
+  },
+  {
+    id: 'work-order-management',
+    path: '/work-order-management',
+    iconSrc: resolveMenuIcon('报表@2x.png'),
+    title: {
+      zh: '工单管理',
+      en: 'Work Order Management',
+    },
+  },
+  {
+    id: 'dedicated-line',
+    path: '/policy-change/dedicated-line',
+    iconSrc: resolveMenuIcon('概览@2x.png'),
+    title: {
+      zh: '专线管理',
+      en: 'Dedicated Line',
     },
   },
   {
@@ -97,15 +133,6 @@ export const SIDE_NAV_ITEMS: SideNavItem[] = [
     title: {
       zh: '业务性能',
       en: 'Business Performance',
-    },
-  },
-  {
-    id: 'device-management',
-    path: '/device-management',
-    iconSrc: resolveMenuIcon('概览@2x.png'),
-    title: {
-      zh: '设备管理',
-      en: 'Device Management',
     },
   },
   {
@@ -156,7 +183,6 @@ export const SIDE_NAV_ITEMS: SideNavItem[] = [
   {
     id: 'alarm-center',
     path: '/alarm-center',
-    iconSrc: resolveMenuIcon('概览@2x.png'),
     title: {
       zh: '告警中心',
       en: 'Alarm Center',

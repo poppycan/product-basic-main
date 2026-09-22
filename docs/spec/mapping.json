@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "updatedAt": "2026-04-29",
+  "updatedAt": "2026-07-30",
   "description": "首批页面与弹窗文档映射",
   "routes": [
     {
@@ -22,8 +22,24 @@
           "dialogKey": "policy-analysis-security-policy-optimize",
           "requirementDocPath": "docs/spec/policy-analysis/security-policy/dialogs/policy-analysis-security-policy-optimize/requirements.md",
           "prototypeDocPath": "public/docs/pages/dialogs/policy-analysis-security-policy-optimize.md"
+        },
+        {
+          "dialogKey": "policy-analysis-security-policy-detail",
+          "requirementDocPath": "docs/spec/policy-analysis/security-policy/dialogs/policy-analysis-security-policy-detail/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-analysis-security-policy-detail.md"
         }
       ]
+    },
+    {
+      "routePath": "/policy-analysis/config-overview",
+      "routeName": "policy-analysis-config-overview",
+      "pageType": "feature",
+      "module": "policy-analysis",
+      "feature": "config-overview",
+      "requirementDocPath": "docs/spec/policy-analysis/config-overview/requirements.md",
+      "taskDocPath": "docs/spec/policy-analysis/config-overview/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-analysis/config-overview.md",
+      "dialogs": []
     },
     {
       "routePath": "/policy-analysis/object-hosting",
@@ -56,7 +72,23 @@
       "requirementDocPath": "docs/spec/policy-analysis/hit-analysis/requirements.md",
       "taskDocPath": "docs/spec/policy-analysis/hit-analysis/dev-tasks.md",
       "prototypeDocPath": "public/docs/pages/policy-analysis/hit-analysis.md",
-      "dialogs": []
+      "dialogs": [
+        {
+          "dialogKey": "policy-analysis-hit-analysis",
+          "requirementDocPath": "docs/spec/policy-analysis/hit-analysis/dialogs/policy-analysis-hit-analysis/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-analysis-hit-analysis.md"
+        },
+        {
+          "dialogKey": "policy-analysis-hit-converge",
+          "requirementDocPath": "docs/spec/policy-analysis/hit-analysis/dialogs/policy-analysis-hit-converge/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-analysis-hit-converge.md"
+        },
+        {
+          "dialogKey": "policy-analysis-hit-analysis-report",
+          "requirementDocPath": "docs/spec/policy-analysis/hit-analysis/dialogs/policy-analysis-hit-analysis-report/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-analysis-hit-analysis-report.md"
+        }
+      ]
     },
     {
       "routePath": "/policy-change/open",
@@ -82,6 +114,11 @@
           "dialogKey": "policy-change-open-issuance-config",
           "requirementDocPath": "docs/spec/policy-change/open/dialogs/policy-change-open-issuance-config/requirements.md",
           "prototypeDocPath": "public/docs/pages/dialogs/policy-change-open-issuance-config.md"
+        },
+        {
+          "dialogKey": "policy-change-open-adjust-target-device",
+          "requirementDocPath": "docs/spec/policy-change/open/dialogs/policy-change-open-adjust-target-device/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-change-open-adjust-target-device.md"
         }
       ]
     },
@@ -158,6 +195,17 @@
       "dialogs": []
     },
     {
+      "routePath": "/policy-change/network-path",
+      "routeName": "policy-change-network-path",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "network-path",
+      "requirementDocPath": "docs/spec/policy-change/network-path/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/network-path/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change/network-path.md",
+      "dialogs": []
+    },
+    {
       "routePath": "/policy-change/security-zone-management",
       "routeName": "policy-change-security-zone-management",
       "pageType": "feature",
@@ -213,6 +261,39 @@
       "dialogs": []
     },
     {
+      "routePath": "/policy-change/dedicated-line",
+      "routeName": "policy-change-dedicated-line",
+      "pageType": "feature",
+      "module": "policy-change",
+      "feature": "dedicated-line",
+      "requirementDocPath": "docs/spec/policy-change/dedicated-line/requirements.md",
+      "taskDocPath": "docs/spec/policy-change/dedicated-line/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/policy-change-dedicated-line.md",
+      "dialogs": [
+        {
+          "dialogKey": "policy-change-dedicated-line-form",
+          "requirementDocPath": "docs/spec/policy-change/dedicated-line/dialogs/policy-change-dedicated-line-form/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-change-dedicated-line-form.md"
+        },
+        {
+          "dialogKey": "policy-change-dedicated-line-assoc-detail",
+          "requirementDocPath": "docs/spec/policy-change/dedicated-line/dialogs/policy-change-dedicated-line-assoc-detail/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/policy-change-dedicated-line-assoc-detail.md"
+        }
+      ]
+    },
+    {
+      "routePath": "/device-overview",
+      "routeName": "device-overview",
+      "pageType": "feature",
+      "module": "platform-center",
+      "feature": "device-overview",
+      "requirementDocPath": "docs/spec/platform-center/device-overview/requirements.md",
+      "taskDocPath": "docs/spec/platform-center/device-overview/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/device-overview.md",
+      "dialogs": []
+    },
+    {
       "routePath": "/device-management",
       "routeName": "device-management",
       "pageType": "feature",
@@ -248,6 +329,127 @@
           "prototypeDocPath": "public/docs/pages/dialogs/device-management-row-action.md"
         }
       ]
+    },
+    {
+      "routePath": "/device-management/device-overview",
+      "routeName": "device-management-device-overview",
+      "pageType": "feature",
+      "module": "platform-center",
+      "feature": "device-management-device-overview",
+      "requirementDocPath": "docs/spec/platform-center/device-management-device-overview/requirements.md",
+      "taskDocPath": "docs/spec/platform-center/device-management-device-overview/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/device-management-device-overview.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/device-management/device-config",
+      "routeName": "device-config",
+      "pageType": "feature",
+      "module": "platform-center",
+      "feature": "device-config",
+      "requirementDocPath": "docs/spec/platform-center/device-config/requirements.md",
+      "taskDocPath": "docs/spec/platform-center/device-config/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/device-config.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/alarm-center",
+      "routeName": "alarm-center",
+      "pageType": "feature",
+      "module": "alert-center",
+      "feature": "alert-center",
+      "requirementDocPath": "docs/spec/alert-center/requirements.md",
+      "taskDocPath": "docs/spec/alert-center/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/alert-center.md",
+      "dialogs": [
+        {
+          "dialogKey": "alert-detail",
+          "requirementDocPath": "docs/spec/alert-center/dialogs/alert-detail/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/alert-detail.md"
+        },
+        {
+          "dialogKey": "alert-process",
+          "requirementDocPath": "docs/spec/alert-center/dialogs/alert-process/requirements.md",
+          "prototypeDocPath": "public/docs/pages/dialogs/alert-process.md"
+        }
+      ]
+    },
+    {
+      "routePath": "/compliance-analysis",
+      "routeName": "compliance-analysis",
+      "pageType": "feature",
+      "module": "compliance-analysis",
+      "feature": "overview",
+      "requirementDocPath": "docs/spec/compliance-analysis/overview/requirements.md",
+      "taskDocPath": "docs/spec/compliance-analysis/overview/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/compliance-analysis.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/compliance-analysis/matrix",
+      "routeName": "compliance-analysis-matrix",
+      "pageType": "feature",
+      "module": "compliance-analysis",
+      "feature": "matrix",
+      "requirementDocPath": "docs/spec/compliance-analysis/matrix/requirements.md",
+      "taskDocPath": "docs/spec/compliance-analysis/matrix/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/compliance-analysis/matrix.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/compliance-analysis/high-risk-port",
+      "routeName": "compliance-analysis-high-risk-port",
+      "pageType": "feature",
+      "module": "compliance-analysis",
+      "feature": "high-risk-port",
+      "requirementDocPath": "docs/spec/compliance-analysis/high-risk-port/requirements.md",
+      "taskDocPath": "docs/spec/compliance-analysis/high-risk-port/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/compliance-analysis/high-risk-port.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/compliance-analysis/risk-check",
+      "routeName": "compliance-analysis-risk-check",
+      "pageType": "feature",
+      "module": "compliance-analysis",
+      "feature": "risk-check",
+      "requirementDocPath": "docs/spec/compliance-analysis/risk-check/requirements.md",
+      "taskDocPath": "docs/spec/compliance-analysis/risk-check/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/compliance-analysis/risk-check.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/compliance-analysis/ignore",
+      "routeName": "compliance-analysis-ignore",
+      "pageType": "feature",
+      "module": "compliance-analysis",
+      "feature": "ignore",
+      "requirementDocPath": "docs/spec/compliance-analysis/ignore/requirements.md",
+      "taskDocPath": "docs/spec/compliance-analysis/ignore/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/compliance-analysis/ignore.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/compliance-analysis/tasks",
+      "routeName": "compliance-analysis-tasks",
+      "pageType": "feature",
+      "module": "compliance-analysis",
+      "feature": "tasks",
+      "requirementDocPath": "docs/spec/compliance-analysis/tasks/requirements.md",
+      "taskDocPath": "docs/spec/compliance-analysis/tasks/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/compliance-analysis/tasks.md",
+      "dialogs": []
+    },
+    {
+      "routePath": "/compliance-analysis/logs",
+      "routeName": "compliance-analysis-logs",
+      "pageType": "feature",
+      "module": "compliance-analysis",
+      "feature": "logs",
+      "requirementDocPath": "docs/spec/compliance-analysis/logs/requirements.md",
+      "taskDocPath": "docs/spec/compliance-analysis/logs/dev-tasks.md",
+      "prototypeDocPath": "public/docs/pages/compliance-analysis/logs.md",
+      "dialogs": []
     }
   ]
 }

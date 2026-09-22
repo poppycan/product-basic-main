@@ -3,14 +3,22 @@ import { computed, ref, watch } from 'vue';
 import { ElButton, ElDialog, ElIcon, ElInput, ElTable, ElTableColumn } from 'element-plus';
 import { Close, Search } from '@element-plus/icons-vue';
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRecord = Record<string, any>;
-export type PickerColumn = { prop: string; label: string; minWidth?: number | string; width?: number | string };
+export type PickerColumn = {
+  prop: string;
+  label: string;
+  minWidth?: number | string;
+  width?: number | string;
+};
 
 const props = withDefaults(
   defineProps<{
-    /** 当前选中 key（单选） */
-    modelValue?: string;
-    /** 触发区占位符：建议「点击选择xxx」 */
+    /** 当前选中 key（单选 string，多选 string[]） */
+    modelValue?: string | string[];
+    /** 是否多选 */
+    multiple?: boolean;
+    /** 触发区占位符 */
     placeholder?: string;
     /** 弹窗标题 */
     title?: string;
@@ -24,15 +32,18 @@ const props = withDefaults(
     rowKey?: string;
     /** 名称字段（用于回显与搜索） */
     nameKey?: string;
-    /** 表格列配置（不传则默认仅展示 nameKey 一列） */
+    /** 表格列配置 */
     columns?: PickerColumn[];
     /** 搜索占位符 */
     searchPlaceholder?: string;
+    /** 表格最大高度（超出滚动） */
+    tableMaxHeight?: string | number;
     /** 禁用项 key 列表 */
     disabledRowKeys?: string[];
   }>(),
   {
     modelValue: '',
+    multiple: false,
     placeholder: '点击选择',
     title: '选择',
     disabled: false,
@@ -41,28 +52,40 @@ const props = withDefaults(
     nameKey: 'name',
     columns: undefined,
     searchPlaceholder: '输入名称搜索',
+    tableMaxHeight: undefined,
     disabledRowKeys: () => [],
-  }
+  },
 );
 
 const emit = defineEmits<{
-  (e: 'update:modelValue', v: string): void;
-  (e: 'confirm', v: string): void;
+  (e: 'update:modelValue', v: string | string[]): void;
+  (e: 'confirm', v: string | string[]): void;
   (e: 'clear'): void;
 }>();
 
 const visible = ref(false);
 const keyword = ref('');
-const draftSelectedKey = ref<string>('');
+const draftSelectedKeys = ref<string[]>([]);
+
+function normalizeValue(v: string | string[] | undefined): string[] {
+  if (props.multiple) return Array.isArray(v) ? [...v] : [];
+  return v ? [String(v)] : [];
+}
 
 watch(visible, (v) => {
   if (v) {
     keyword.value = '';
-    draftSelectedKey.value = props.modelValue ?? '';
+    draftSelectedKeys.value = normalizeValue(props.modelValue);
   }
 });
 
-const showClear = computed(() => props.clearable && !props.disabled && !!(props.modelValue ?? ''));
+const hasSelection = computed(() =>
+  props.multiple
+    ? Array.isArray(props.modelValue) && props.modelValue.length > 0
+    : !!props.modelValue,
+);
+const showClear = computed(() => props.clearable && !props.disabled && hasSelection.value);
+
 const columnsForTable = computed<PickerColumn[]>(() => {
   if (props.columns?.length) return props.columns;
   return [{ prop: props.nameKey, label: '名称', minWidth: 160 }];
@@ -71,15 +94,33 @@ const columnsForTable = computed<PickerColumn[]>(() => {
 const filteredItems = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
   if (!kw) return props.items;
-  return props.items.filter((it) => String(it?.[props.nameKey] ?? '').toLowerCase().includes(kw));
+  return props.items.filter((it) =>
+    String(it?.[props.nameKey] ?? '')
+      .toLowerCase()
+      .includes(kw),
+  );
 });
 
 const selectedName = computed(() => {
-  const key = props.modelValue ?? '';
+  const raw = props.modelValue;
+  if (props.multiple) {
+    const keys = Array.isArray(raw) ? raw : [];
+    return keys
+      .map((k) => props.items.find((it) => String(it?.[props.rowKey]) === String(k)))
+      .filter(Boolean)
+      .map((it) => String(it?.[props.nameKey] ?? ''))
+      .filter(Boolean)
+      .join(', ');
+  }
+  const key = typeof raw === 'string' ? raw : '';
   if (!key) return '';
   const hit = props.items.find((it) => String(it?.[props.rowKey]) === String(key));
   return String(hit?.[props.nameKey] ?? '');
 });
+
+function isSelected(key: string): boolean {
+  return draftSelectedKeys.value.includes(key);
+}
 
 function open() {
   if (props.disabled) return;
@@ -94,16 +135,26 @@ function isRowDisabled(row: AnyRecord): boolean {
 }
 function onRowClick(row: AnyRecord) {
   if (isRowDisabled(row)) return;
-  draftSelectedKey.value = String(row?.[props.rowKey] ?? '');
+  const key = String(row?.[props.rowKey] ?? '');
+  if (props.multiple) {
+    const idx = draftSelectedKeys.value.indexOf(key);
+    if (idx >= 0) draftSelectedKeys.value.splice(idx, 1);
+    else draftSelectedKeys.value.push(key);
+  } else {
+    draftSelectedKeys.value = [key];
+  }
 }
 function confirm() {
-  emit('update:modelValue', draftSelectedKey.value || '');
-  emit('confirm', draftSelectedKey.value || '');
+  const value: string | string[] = props.multiple
+    ? [...draftSelectedKeys.value]
+    : (draftSelectedKeys.value[0] ?? '');
+  emit('update:modelValue', value);
+  emit('confirm', value);
   visible.value = false;
 }
 function clear(e: MouseEvent) {
   e.stopPropagation();
-  emit('update:modelValue', '');
+  emit('update:modelValue', props.multiple ? [] : '');
   emit('clear');
 }
 function onKeydown(e: KeyboardEvent) {
@@ -138,15 +189,11 @@ function onKeydown(e: KeyboardEvent) {
 
   <ElDialog v-model="visible" :title="title" width="640px">
     <div class="picker-dialog__search">
-      <ElInput
-        v-model="keyword"
-        :placeholder="searchPlaceholder"
-        clearable
-        :prefix-icon="Search"
-      />
+      <ElInput v-model="keyword" :placeholder="searchPlaceholder" clearable :prefix-icon="Search" />
     </div>
     <ElTable
       :data="filteredItems"
+      :max-height="tableMaxHeight"
       :row-class-name="({ row }) => (isRowDisabled(row) ? 'is-disabled-row' : '')"
       highlight-current-row
       style="width: 100%"
@@ -154,7 +201,13 @@ function onKeydown(e: KeyboardEvent) {
     >
       <ElTableColumn label="" width="56">
         <template #default="{ row }">
-          <span class="picker-dialog__radio" :class="{ 'is-on': String(row?.[rowKey]) === String(draftSelectedKey) }" />
+          <span
+            class="picker-dialog__radio"
+            :class="{
+              'is-on': isSelected(String(row?.[rowKey])),
+              'is-checkbox': multiple,
+            }"
+          />
         </template>
       </ElTableColumn>
       <ElTableColumn
@@ -169,7 +222,9 @@ function onKeydown(e: KeyboardEvent) {
     </ElTable>
     <template #footer>
       <ElButton @click="close">关闭</ElButton>
-      <ElButton type="primary" :disabled="!draftSelectedKey" @click="confirm">确定</ElButton>
+      <ElButton type="primary" :disabled="!draftSelectedKeys.length" @click="confirm"
+        >确定</ElButton
+      >
     </template>
   </ElDialog>
 </template>
@@ -221,9 +276,14 @@ function onKeydown(e: KeyboardEvent) {
   border-color: var(--el-color-primary);
   box-shadow: inset 0 0 0 4px var(--el-color-primary);
 }
+.picker-dialog__radio.is-checkbox {
+  border-radius: 2px;
+}
+.picker-dialog__radio.is-checkbox.is-on {
+  box-shadow: inset 0 0 0 2px var(--el-color-primary);
+}
 :deep(.el-table .is-disabled-row) {
   opacity: 0.45;
   cursor: not-allowed;
 }
 </style>
-

@@ -3,6 +3,7 @@
  * NAT 开通：布局与交互对齐 PolicyChangeOpen.vue，按产品需求展示 NAT 专用字段。
  */
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import {
   CopyDocument,
   Delete,
@@ -30,6 +31,7 @@ import type { ColumnDef, ColumnFieldDef } from '@/types/table-column-setting';
 import { MultiLineTableCell, TableCellFieldRow } from '@/components/multi-line-table-cell';
 import type {
   NatAddrType,
+  NatDeployApproval,
   NatDeviceOption,
   NatDnatConvert,
   NatExecStatus,
@@ -39,7 +41,9 @@ import type {
   NatPosition,
   NatRowStatus,
   NatSnatConvert,
+  NatTimeoutAction,
 } from '@/types/nat-policy-open';
+import { submitApprovalRecords } from '@/utils/policyChangeApproval';
 import { defaultNatFormState } from '@/types/nat-policy-open';
 import type { MultiLineField } from '@/types/multi-line-table-cell';
 import NatTablePickerField from '@/components/NatTablePickerField.vue';
@@ -55,6 +59,11 @@ import {
 import { validateNatIpFieldValue } from '@/utils/nat-ip-validate';
 
 const PAGE_SIZE = 10;
+
+/** 父模块上下文：new-change 时隐藏审批选项并支持 URL 参数预填 */
+const route = useRoute();
+const parentModule = computed(() => (route.meta.parentModule as string | undefined) ?? 'policy-change');
+const isNewChangeContext = computed(() => parentModule.value === 'new-change');
 
 const NAT_OPEN_DEFAULT_FIELDS: Record<string, ColumnFieldDef[]> = {
   device: [
@@ -612,6 +621,32 @@ onMounted(() => {
     if (ent?.contentRect?.height) tableMaxHeight.value = Math.floor(ent.contentRect.height);
   });
   tableResizeObserver.observe(policyTableContainerRef.value);
+
+  // 新变更上下文：URL 参数预填（srcIp/destIp/natType），自动弹新建弹窗
+  if (isNewChangeContext.value) {
+    const srcIp = String(route.query.srcIp ?? '').trim();
+    const destIp = String(route.query.destIp ?? '').trim();
+    const natType = String(route.query.natType ?? '').trim().toUpperCase();
+    if (srcIp || destIp || natType) {
+      editingRowId.value = null;
+      editFormReadonly.value = false;
+      form.value = defaultNatFormState();
+      virtualIp.value = '';
+      realIp.value = '';
+      if (natType === 'SNAT' || natType === 'DNAT' || natType === 'DNAPT' || natType === 'BNAT') {
+        form.value.mode = natType as NatMode;
+      }
+      if (srcIp) {
+        form.value.srcIp = srcIp;
+        form.value.srcZone = 'any';
+      }
+      if (destIp) {
+        form.value.dstIp = destIp;
+      }
+      addVisible.value = true;
+      void nextTick(() => refreshCommand());
+    }
+  }
 });
 
 onUnmounted(() => {
@@ -1134,25 +1169,85 @@ function downloadCommand() {
   ElMessage.success('已下载');
 }
 
+/** —— 下发配置弹窗 —— */
 const deployVisible = ref(false);
 const deployRow = ref<NatOpenListRow | null>(null);
+
+/** 下发审批：需审批/无需审批 */
+const deployNeedApproval = ref<NatDeployApproval>('none');
+/** 下发方式（无需审批时使用）：立即下发/定时下发 */
 const deployMode = ref<'now' | 'schedule'>('now');
+/** 定时下发时间（无需审批时使用） */
 const deployScheduleAt = ref('');
+/** 期望下发时间（需审批时使用） */
+const deployExpectedTime = ref('');
+/** 超时处理方式 */
+const deployTimeoutAction = ref<NatTimeoutAction>('resubmit');
 
 function openDeploy(row: NatOpenListRow) {
   deployRow.value = row;
+  // 新变更上下文：NAT 无需审批
+  deployNeedApproval.value = isNewChangeContext.value ? 'none' : 'none';
   deployMode.value = 'now';
   deployScheduleAt.value = '';
+  deployExpectedTime.value = '';
+  deployTimeoutAction.value = 'resubmit';
   deployVisible.value = true;
 }
 
 function confirmDeploy() {
-  if (deployMode.value === 'schedule' && !deployScheduleAt.value) {
-    ElMessage.warning('请选择定时时间');
-    return;
+  const row = deployRow.value;
+  if (!row) return;
+
+  if (deployNeedApproval.value === 'required') {
+    // 需审批分支：提交至下发审批
+    if (!deployExpectedTime.value) {
+      ElMessage.warning('请选择期望下发时间');
+      return;
+    }
+    const expectedTime = deployExpectedTime.value;
+    const policyId = `nat-${row.id}`;
+
+    // 构建审批提交数据
+    const submitRows = [{
+      id: row.id,
+      firewall: row.deviceName,
+      policyName: row.policyName || row.description || 'NAT开通',
+      src: row.srcIp,
+      dst: row.dstIp,
+      service: row.service,
+      action: '允许',
+      validUntil: '永久有效',
+      analysisResult: 'need' as const,
+      openMethod: '自动开通',
+      abnormal: '',
+      createdAt: formatDateTime(new Date()),
+    }];
+
+    const { submitTime } = submitApprovalRecords(policyId, submitRows, {
+      issuanceMode: 'scheduled',
+      scheduledIssueAt: expectedTime,
+      approvalDeadlineAt: expectedTime,
+      timeoutAction: deployTimeoutAction.value,
+    });
+
+    // 更新行状态
+    row.execStatus = '待下发';
+    row.execTime = submitTime;
+
+    ElMessage.success(`已提交审批，期望下发时间：${expectedTime}，超时处理：${deployTimeoutAction.value === 'resubmit' ? '退回发起人重新提交' : '审批人指定下发时间'}`);
+    deployVisible.value = false;
+  } else {
+    // 无需审批分支：直接下发（原型）
+    if (deployMode.value === 'schedule' && !deployScheduleAt.value) {
+      ElMessage.warning('请选择定时时间');
+      return;
+    }
+    row.execStatus = deployMode.value === 'now' ? '下发成功' : '待下发';
+    row.execTime = formatDateTime(new Date());
+    ElMessage.success(deployMode.value === 'now' ? '已立即下发' : '已提交定时下发');
+    deployVisible.value = false;
   }
-  ElMessage.success(deployMode.value === 'now' ? '已提交立即下发（原型）' : '已提交定时下发（原型）');
-  deployVisible.value = false;
 }
 
 async function openRollback(row: NatOpenListRow) {
@@ -1269,7 +1364,7 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
                   type="success"
                   @click="statFilter = 'all'"
                 >
-                  全部 {{ statCounts.all }}
+                  全部({{ statCounts.all }})
                 </ElTag>
                 <ElTag
                   class="policy-open__stat-tag"
@@ -1277,7 +1372,7 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
                   type="warning"
                   @click="statFilter = 'incomplete'"
                 >
-                  未完成 {{ statCounts.incomplete }}
+                  未完成({{ statCounts.incomplete }})
                 </ElTag>
                 <ElTag
                   class="policy-open__stat-tag"
@@ -1285,7 +1380,7 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
                   type="primary"
                   @click="statFilter = 'completed'"
                 >
-                  已完成 {{ statCounts.completed }}
+                  已完成({{ statCounts.completed }})
                 </ElTag>
                 <ElTag
                   class="policy-open__stat-tag"
@@ -1293,7 +1388,7 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
                   type="info"
                   @click="statFilter = 'cancelled'"
                 >
-                  已取消 {{ statCounts.cancelled }}
+                  已取消({{ statCounts.cancelled }})
                 </ElTag>
               </div>
             </div>
@@ -1480,7 +1575,7 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
               </div>
             </div>
           </ElPopover>
-          <ElButton type="primary" class="policy-open__btn-primary" @click="applyQuery">查询</ElButton>
+          <ElButton class="policy-open__btn-primary" @click="applyQuery">查询</ElButton>
           <ElButton class="policy-open__btn-reset" @click="clearQuery">重置</ElButton>
         </div>
 
@@ -1943,7 +2038,7 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
                     </ElButton>
                     <ElButton
                       v-if="showDeployOp((row as NatOpenListRow).execStatus)"
-                      type="primary"
+                      type="success"
                       link
                       size="small"
                       @click="openDeploy(row as NatOpenListRow)"
@@ -2411,25 +2506,72 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
     <ElDialog
       v-model="deployVisible"
       title="配置命令下发"
-      width="480px"
+      width="520px"
       append-to-body
       align-center
       @closed="deployRow = null"
     >
       <div v-if="deployRow" class="policy-nat-open__deploy">
-        <ElRadioGroup v-model="deployMode" class="policy-nat-add__radio-wrap">
-          <ElRadio label="now">立即下发</ElRadio>
-          <ElRadio label="schedule">定时下发</ElRadio>
-        </ElRadioGroup>
-        <ElDatePicker
-          v-if="deployMode === 'schedule'"
-          v-model="deployScheduleAt"
-          type="datetime"
-          placeholder="选择时间"
-          format="YYYY-MM-DD HH:mm:ss"
-          value-format="YYYY-MM-DD HH:mm:ss"
-          style="width: 100%; margin-top: 12px"
-        />
+        <!-- ① 下发审批开关（新变更上下文：NAT 无需审批，隐藏审批选项） -->
+        <ElForm label-width="100px" label-position="left">
+          <ElFormItem v-if="!isNewChangeContext" label="下发审批" required>
+            <ElRadioGroup v-model="deployNeedApproval">
+              <ElRadio label="required">需审批</ElRadio>
+              <ElRadio label="none">无需审批</ElRadio>
+            </ElRadioGroup>
+          </ElFormItem>
+          <ElFormItem v-else label="下发审批" required>
+            <span class="text-soft">NAT 开通无需审批，直接下发</span>
+          </ElFormItem>
+
+          <!-- ② 需审批 → 期望下发时间 + 超时处理 -->
+          <template v-if="deployNeedApproval === 'required'">
+            <ElFormItem label="期望下发时间" required>
+              <ElDatePicker
+                v-model="deployExpectedTime"
+                type="datetime"
+                placeholder="选择期望下发时间"
+                format="YYYY-MM-DD HH:mm"
+                value-format="YYYY-MM-DD HH:mm"
+                style="width: 100%"
+              />
+            </ElFormItem>
+            <ElFormItem label="超时处理" required>
+              <ElRadioGroup v-model="deployTimeoutAction">
+                <ElRadio label="resubmit">重新提交（发起人）</ElRadio>
+                <ElRadio label="approverSpecify">审批人指定下发时间</ElRadio>
+              </ElRadioGroup>
+              <div class="policy-nat-open__timeout-tip">
+                <template v-if="deployTimeoutAction === 'resubmit'">
+                  超时后审批人不可操作，需发起人修改后重新提交
+                </template>
+                <template v-else>
+                  超时后审批人仍可同意，并选择立即下发或指定时间下发
+                </template>
+              </div>
+            </ElFormItem>
+          </template>
+
+          <!-- ③ 无需审批 → 下发方式 -->
+          <template v-if="deployNeedApproval === 'none'">
+            <ElFormItem label="下发方式" required>
+              <ElRadioGroup v-model="deployMode">
+                <ElRadio label="now">立即下发</ElRadio>
+                <ElRadio label="schedule">指定时间</ElRadio>
+              </ElRadioGroup>
+            </ElFormItem>
+            <ElFormItem v-if="deployMode === 'schedule'" label="指定时间" required>
+              <ElDatePicker
+                v-model="deployScheduleAt"
+                type="datetime"
+                placeholder="选择时间"
+                format="YYYY-MM-DD HH:mm"
+                value-format="YYYY-MM-DD HH:mm"
+                style="width: 100%"
+              />
+            </ElFormItem>
+          </template>
+        </ElForm>
       </div>
       <template #footer>
         <ElButton @click="deployVisible = false">取消</ElButton>
@@ -2440,6 +2582,9 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
 </template>
 
 <style scoped>
+.text-soft {
+  color: var(--color-text-soft);
+}
 /* 布局与 PolicyChangeOpen 对齐（同组 class 名复用） */
 .policy-page {
   display: flex;
@@ -2855,6 +3000,14 @@ function positionFields(row: NatOpenListRow): MultiLineField[] {
 
 .policy-nat-open__deploy {
   padding: 8px 0;
+}
+
+.policy-nat-open__timeout-tip {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.4;
+  margin-top: 6px;
+  padding-left: 2px;
 }
 
 .policy-nat-open__layout-root {

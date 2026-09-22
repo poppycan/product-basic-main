@@ -27,6 +27,8 @@ const props = withDefaults(
     buttonText?: string;
     /** 是否使用圆形按钮 */
     circle?: boolean;
+    /** 隐藏触发按钮（由外部 v-model 控制弹窗） */
+    hideTrigger?: boolean;
   }>(),
   {
     tooltipText: '原型说明',
@@ -34,8 +36,11 @@ const props = withDefaults(
     triggerIcon: Document,
     buttonText: '',
     circle: true,
+    hideTrigger: false,
   },
 );
+
+const modelValue = defineModel<boolean>({ default: false });
 
 const resolvedUrl = computed(() => {
   if (props.docUrl) return props.docUrl;
@@ -80,16 +85,22 @@ async function loadDoc() {
 
 function open() {
   visible.value = true;
+  modelValue.value = true;
 }
 
 watch(visible, (v) => {
+  modelValue.value = v;
   if (v) void loadDoc();
+});
+
+watch(modelValue, (v) => {
+  visible.value = v;
 });
 </script>
 
 <template>
   <span class="dialog-prototype-doc">
-    <ElTooltip :content="tooltipText" placement="bottom">
+    <ElTooltip v-if="!hideTrigger" :content="tooltipText" placement="bottom">
       <ElButton
         size="small"
         :icon="triggerIcon"

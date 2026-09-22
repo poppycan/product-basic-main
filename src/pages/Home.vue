@@ -1105,7 +1105,7 @@ function goToBackupManagement() {
     <ElDialog
       v-model="ganttDialogVisible"
       title="人员任务甘特图（按工时）"
-      width="980px"
+      width="960px"
       top="6vh"
       append-to-body
     >
@@ -1277,7 +1277,7 @@ function goToBackupManagement() {
       </section>
     </ElDialog>
 
-    <ElDialog v-model="excludeDateDialogVisible" title="选择排除日期" width="460px" append-to-body>
+    <ElDialog v-model="excludeDateDialogVisible" title="选择排除日期" width="480px" append-to-body>
       <ElDatePicker
         v-model="excludedDateRangeTemp"
         type="daterange"

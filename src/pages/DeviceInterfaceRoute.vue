@@ -17,10 +17,12 @@ import {
   ElTableColumn,
   ElTag,
   ElUpload,
+  ElMessageBox,
 } from 'element-plus';
 import type { UploadUserFile } from 'element-plus';
 import {
   Download,
+  InfoFilled,
   Plus,
   Refresh,
   Search,
@@ -32,7 +34,6 @@ import DeviceTreeLayoutShell from '@/components/DeviceTreeLayoutShell.vue';
 import DeviceTreeMultiple from '@/components/设备树.复选.vue';
 import DeviceManagementHeaderActions from '@/components/DeviceManagementHeaderActions.vue';
 import DialogPrototypeDoc from '@/components/DialogPrototypeDoc.vue';
-import PageHeaderDocIcon from '@/components/PageHeaderDocIcon.vue';
 import TableColumnSettingPopover from '@/components/TableColumnSettingPopover.vue';
 import { useTableColumnSettings } from '@/composables/useTableColumnSettings';
 import {
@@ -314,8 +315,12 @@ function removeCustomRoute(row: InterfaceRouteRow) {
     ElMessage.warning('配置路由不支持在页面删除');
     return;
   }
-  allRows.value = allRows.value.filter((item) => item.id !== row.id);
-  ElMessage.success('自定义路由已删除');
+  ElMessageBox.confirm('删除后不可恢复。确认删除该自定义路由？', '确认删除', { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' })
+    .then(() => {
+      allRows.value = allRows.value.filter((item) => item.id !== row.id);
+      ElMessage.success('自定义路由已删除');
+    })
+    .catch(() => {});
 }
 
 function getSourceTagType(source: RouteSource) {
@@ -334,7 +339,7 @@ function getSourceText(source: RouteSource) {
         <div class="device-interface-route-page__header-actions">
           <DeviceManagementHeaderActions />
           <ElButton size="small" :icon="Refresh" @click="handleRefresh">刷新</ElButton>
-          <PageHeaderDocIcon @click="pageDocVisible = true" />
+          <ElButton size="small" :icon="InfoFilled" @click="pageDocVisible = true">页面说明</ElButton>
         </div>
       </template>
     </PageHeader>
@@ -373,7 +378,7 @@ function getSourceText(source: RouteSource) {
               <ElOption label="配置" value="config" />
               <ElOption label="自定义" value="custom" />
             </ElSelect>
-            <ElButton type="primary" :icon="Search" @click="applyQuery">查询</ElButton>
+            <ElButton :icon="Search" @click="applyQuery">查询</ElButton>
             <ElButton @click="resetQuery">重置</ElButton>
           </div>
 

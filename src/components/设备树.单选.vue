@@ -9,8 +9,11 @@ const props = withDefaults(
   defineProps<{
     groups?: DeviceGroup[];
     title?: string;
+    visibleTypes?: import('@/types/security-policy').DeviceType[];
+    clearable?: boolean;
+    ungroupedDevices?: import('@/types/security-policy').FirewallDevice[];
   }>(),
-  { title: '设备' },
+  { title: '设备', clearable: true },
 );
 
 const emit = defineEmits<{
@@ -23,11 +26,18 @@ const selectedId = defineModel<string | null>('selectedId', { default: null });
 
 <template>
   <DeviceTreePanel
-    mode="single"
     v-model:selected-id="selectedId"
+    mode="single"
     :groups="props.groups"
     :title="props.title"
+    :visible-types="props.visibleTypes"
+    :clearable="props.clearable"
+    :ungrouped-devices="props.ungroupedDevices"
     @add-device="emit('add-device')"
     @update:groups="emit('update:groups', $event)"
-  />
+  >
+    <template v-for="(_, slotName) in $slots" #[slotName]="slotProps">
+      <slot :name="slotName" v-bind="slotProps" />
+    </template>
+  </DeviceTreePanel>
 </template>

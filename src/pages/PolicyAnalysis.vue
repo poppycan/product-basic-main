@@ -27,6 +27,8 @@ const pageDocVisible = ref(false);
 const pageDocContent = ref('');
 const pageDocLoading = ref(false);
 const pageDocExpandedMap = ref<Record<string, boolean>>({});
+const hitSettingsTrigger = ref(0);
+const configScoreSettingsTrigger = ref(0);
 
 const docPath = computed(() => {
   const path = route.path.replace(/^\//, '') || 'policy-analysis';
@@ -34,6 +36,57 @@ const docPath = computed(() => {
 });
 
 const isSecurityPolicy = computed(() => route.path === '/policy-analysis/security-policy');
+const isHitAnalysis = computed(() => route.path === '/policy-analysis/hit-analysis');
+const isConfigOverview = computed(() => route.path === '/policy-analysis/config-overview');
+
+// ── 面包屑 ──
+interface BreadcrumbItem { path: string; label: string; }
+
+const BREADCRUMB_MAP: Record<string, BreadcrumbItem[]> = {
+  'security-policy':             [{ path: '/policy-analysis/security-policy', label: '安全策略' }],
+  'optimize-whitelist':          [{ path: '/policy-analysis/security-policy', label: '安全策略' }, { path: '/policy-analysis/optimize-whitelist', label: '优化加白名单管理' }],
+  'optimize-log':                [{ path: '/policy-analysis/security-policy', label: '安全策略' }, { path: '/policy-analysis/optimize-log', label: '优化日志' }],
+  'hit-analysis':                [{ path: '/policy-analysis/hit-analysis', label: '命中分析' }],
+  'config-overview':             [{ path: '/policy-analysis/config-overview', label: '配置概览' }],
+  'object-hosting':              [{ path: '/policy-analysis/object-hosting', label: '对象托管' }],
+  'firewall-device-management':  [{ path: '/policy-analysis/security-policy', label: '安全策略' }, { path: '/policy-analysis/firewall-device-management', label: '防火墙设备管理' }],
+  'risk-check':                 [{ path: '/policy-analysis/security-policy', label: '安全策略' }, { path: '/policy-analysis/risk-check', label: '风险策略检查' }],
+  'internet-high-risk-port':    [{ path: '/policy-analysis/security-policy', label: '安全策略' }, { path: '/policy-analysis/internet-high-risk-port', label: '互联网高危端口' }],
+  'internal-high-risk-port':    [{ path: '/policy-analysis/security-policy', label: '安全策略' }, { path: '/policy-analysis/internal-high-risk-port', label: '内网高危端口' }],
+};
+
+const childRouteName = computed(() => {
+  const segs = route.path.replace(/^\/policy-analysis\//, '').split('/');
+  return segs[0] || 'security-policy';
+});
+
+const breadcrumbItems = computed<BreadcrumbItem[]>(() => {
+  const items: BreadcrumbItem[] = [
+    { path: '/', label: '首页' },
+    { path: '/policy-analysis', label: '策略分析' },
+  ];
+  const extra = BREADCRUMB_MAP[childRouteName.value];
+  if (extra) items.push(...extra);
+  return items;
+});
+
+const pageTitle = computed(() => {
+  const last = breadcrumbItems.value[breadcrumbItems.value.length - 1];
+  return last?.label || '策略分析';
+});
+
+const pageSubtitle = computed(() => {
+  if (childRouteName.value === 'security-policy') return '基于防火墙策略的统计与筛查';
+  if (childRouteName.value === 'config-overview') return '全局设备配置解析与健康度总览';
+  return '';
+});
+
+const pageDocBusinessName = computed(() => {
+  if (isSecurityPolicy.value) return '安全策略';
+  if (isHitAnalysis.value) return '命中分析';
+  if (isConfigOverview.value) return '配置概览';
+  return '策略分析';
+});
 const scoreSettingsVisible = ref(false);
 const scoreSettingsVersion = ref(0);
 const scoreSettingsDraft = reactive<SecurityPolicyScoreSettings>(getSecurityPolicyScoreSettings());
@@ -44,7 +97,8 @@ const editableScoreLevels = ['veryBad', 'bad', 'normal'] as const satisfies Read
   Exclude<SecurityPolicyScoreLevelKey, 'excellent'>
 >;
 const scoreTypeOrder: SecurityPolicyScoreTypeKey[] = [
-  'redundant',
+  'redundantEffective',
+  'redundantIneffective',
   'noRoute',
   'conflict',
   'hidden',
@@ -65,27 +119,45 @@ const scoreTypeOrder: SecurityPolicyScoreTypeKey[] = [
 ];
 
 const pageDocTopActions = computed(() => {
-  if (!isSecurityPolicy.value) return [];
-  return [
-    {
-      key: 'security-policy-device-tree',
-      label: '公共组件',
-      docUrl: '/docs/components/security-policy-device-tree.md',
-      subDialogTitle: '公共组件',
-    },
-    {
-      key: 'security-policy-prd',
-      label: 'PRD查看',
-      docUrl: '/docs/pages/policy-analysis/security-policy-prd.md',
-      subDialogTitle: 'PRD查看',
-    },
-    {
-      key: 'security-policy-dev-tasks',
-      label: '研发任务清单',
-      docUrl: '/docs/pages/policy-analysis/security-policy-dev-tasks.md',
-      subDialogTitle: '研发任务清单',
-    },
-  ];
+  if (isSecurityPolicy.value) {
+    return [
+      {
+        key: 'security-policy-device-tree',
+        label: '公共组件',
+        docUrl: '/docs/components/security-policy-device-tree.md',
+        subDialogTitle: '公共组件',
+      },
+      {
+        key: 'security-policy-prd',
+        label: 'PRD查看',
+        docUrl: '/docs/pages/policy-analysis/security-policy-prd.md',
+        subDialogTitle: 'PRD查看',
+      },
+      {
+        key: 'security-policy-dev-tasks',
+        label: '研发任务清单',
+        docUrl: '/docs/pages/policy-analysis/security-policy-dev-tasks.md',
+        subDialogTitle: '研发任务清单',
+      },
+    ];
+  }
+  if (isHitAnalysis.value) {
+    return [
+      {
+        key: 'device-tree-single',
+        label: '设备树.单选',
+        docUrl: '/docs/components/device-tree-single.md',
+        subDialogTitle: '设备树.单选',
+      },
+      {
+        key: 'hit-analysis-dev-tasks',
+        label: '研发任务清单',
+        docUrl: '/docs/pages/policy-analysis/hit-analysis-dev-tasks.md',
+        subDialogTitle: '研发任务清单',
+      },
+    ];
+  }
+  return [];
 });
 
 interface PageDocSection {
@@ -124,7 +196,49 @@ function parsePageDocSections(markdown: string): PageDocSection[] {
   return sections;
 }
 
-const pageDocSections = computed(() => parsePageDocSections(pageDocContent.value));
+const pageDocSections = computed(() => parsePageDocSections(activePageDocVersionContent.value));
+
+/** 页面说明版本 Tab：按一级标题拆分（Tab1 完整功能说明 / Tab2 最新迭代说明 / Tab3+ 往期存档） */
+interface PageDocVersion {
+  title: string;
+  content: string;
+}
+
+function parsePageDocVersions(markdown: string): PageDocVersion[] {
+  const lines = markdown.split(/\r?\n/);
+  const versions: PageDocVersion[] = [];
+  let currentTitle = '';
+  let currentContent: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith('# ') && !line.startsWith('## ')) {
+      if (currentTitle) {
+        versions.push({ title: currentTitle, content: currentContent.join('\n').trim() });
+      }
+      currentTitle = line.replace(/^#\s+/, '').trim();
+      currentContent = [];
+    } else if (currentTitle) {
+      currentContent.push(line);
+    }
+  }
+  if (currentTitle) {
+    versions.push({ title: currentTitle, content: currentContent.join('\n').trim() });
+  }
+  return versions;
+}
+
+const pageDocVersions = computed(() => parsePageDocVersions(pageDocContent.value));
+const activePageDocVersion = ref(0);
+const activePageDocVersionContent = computed(() =>
+  pageDocVersions.value.length
+    ? pageDocVersions.value[activePageDocVersion.value]?.content ?? ''
+    : pageDocContent.value,
+);
+
+watch(pageDocVersions, (versions) => {
+  if (versions.length && activePageDocVersion.value >= versions.length) {
+    activePageDocVersion.value = 0;
+  }
+});
 
 function togglePageDocSection(key: string) {
   pageDocExpandedMap.value = {
@@ -139,14 +253,20 @@ const uploadConfigVisible = ref(false);
 function goOptimizeLog() {
   void router.push('/policy-analysis/optimize-log');
 }
-function goCloseLog() {
-  void router.push('/policy-analysis/close-log');
-}
 function goWhitelist() {
   void router.push('/policy-analysis/optimize-whitelist');
 }
 function goTagManage() {
   void router.push('/tag-manage');
+}
+function goRiskCheck() {
+  void router.push('/policy-analysis/risk-check');
+}
+function goInternetHighRiskPort() {
+  void router.push('/policy-analysis/internet-high-risk-port');
+}
+function goInternalHighRiskPort() {
+  void router.push('/policy-analysis/internal-high-risk-port');
 }
 
 const scoreLevelCards = computed(() =>
@@ -172,22 +292,26 @@ const scoreMatrixDescriptionMap: Record<SecurityPolicyScoreTypeKey, string> = {
   emptyObject: '对象为空',
   logDisabled: '审计缺失',
   noHit: '长期无使用',
-  redundant: '可清理',
+  redundantEffective: '可清理-有效',
+  redundantIneffective: '可清理-无效',
   duplicate: '可合并治理',
   disabled: '需确认价值',
   remarkEmpty: '审计信息缺失',
   lowHit: '低价值',
   mergeable: '治理优化项',
+  abnormal: '格式异常',
 };
 
 const scoreMatrixRows = computed(() =>
-  scoreTypeOrder.map((typeKey) => ({
-    typeKey,
-    label: SECURITY_POLICY_SCORE_TYPE_META[typeKey].label,
-    description: scoreMatrixDescriptionMap[typeKey],
-    selectedLevel:
-      editableScoreLevels.find((levelKey) => scoreSettingsDraft[levelKey].selectedTypes.includes(typeKey)) ?? null,
-  }))
+  scoreTypeOrder
+    .filter((typeKey) => typeKey !== 'lowHit' && typeKey !== 'noHit')
+    .map((typeKey) => ({
+      typeKey,
+      label: SECURITY_POLICY_SCORE_TYPE_META[typeKey].label,
+      description: scoreMatrixDescriptionMap[typeKey],
+      selectedLevel:
+        editableScoreLevels.find((levelKey) => scoreSettingsDraft[levelKey].selectedTypes.includes(typeKey)) ?? null,
+    }))
 );
 
 const excellentLevelMeta = computed(() => SECURITY_POLICY_SCORE_LEVEL_META.excellent);
@@ -271,11 +395,25 @@ function saveScoreSettings() {
 
 function handlePageManageCommand(command: string | number | object) {
   if (command === 'optimize-log') goOptimizeLog();
-  if (command === 'close-log') goCloseLog();
   if (command === 'optimize-whitelist') goWhitelist();
   if (command === 'score-settings') openScoreSettings();
   if (command === 'tag-manage') goTagManage();
+  if (command === 'risk-check') goRiskCheck();
+  if (command === 'internet-high-risk-port') goInternetHighRiskPort();
+  if (command === 'internal-high-risk-port') goInternalHighRiskPort();
+  if (command === 'hit-settings') openHitSettings();
+  if (command === 'config-score-settings') openConfigScoreSettings();
 }
+
+function openHitSettings() {
+  hitSettingsTrigger.value++;
+}
+provide('hitSettingsTrigger', hitSettingsTrigger);
+
+function openConfigScoreSettings() {
+  configScoreSettingsTrigger.value++;
+}
+provide('configScoreSettingsTrigger', configScoreSettingsTrigger);
 
 async function loadPageDoc() {
   pageDocContent.value = '';
@@ -292,6 +430,7 @@ async function loadPageDoc() {
 
 function openPageDoc() {
   pageDocExpandedMap.value = {};
+  activePageDocVersion.value = 0;
   pageDocVisible.value = true;
 }
 
@@ -313,19 +452,38 @@ watch(pageDocSections, (sections) => {
 
 <template>
   <section class="policy-analysis">
-    <PageHeader title="策略分析" subtitle="基于防火墙策略的统计与筛查" variant="simple">
+    <PageHeader :title="pageTitle" :subtitle="pageSubtitle" variant="simple">
+      <template #breadcrumb>
+        <nav class="ph-bc-default" aria-label="breadcrumb">
+          <template v-for="(item, idx) in breadcrumbItems" :key="idx">
+            <a
+              :class="['ph-bc-link', { 'ph-bc-current': idx === breadcrumbItems.length - 1 }]"
+              :style="idx < breadcrumbItems.length - 1 ? { cursor: 'pointer' } : undefined"
+              @click.prevent="idx < breadcrumbItems.length - 1 && router.push(item.path)"
+            >{{ item.label }}</a>
+            <span v-if="idx < breadcrumbItems.length - 1" class="ph-bc-sep">/</span>
+          </template>
+        </nav>
+      </template>
       <template #actions>
         <PolicyAnalysisHeaderActions />
-        <div v-if="isSecurityPolicy" class="policy-analysis__header-ops">
+        <div v-if="isSecurityPolicy || isHitAnalysis" class="policy-analysis__header-ops">
           <ElDropdown trigger="click" @command="handlePageManageCommand">
             <ElButton size="small">页面管理</ElButton>
             <template #dropdown>
               <ElDropdownMenu>
-                <ElDropdownItem command="optimize-log">优化日志</ElDropdownItem>
-                <ElDropdownItem command="close-log">关闭日志</ElDropdownItem>
-                <ElDropdownItem command="optimize-whitelist">优化加白名单</ElDropdownItem>
-                <ElDropdownItem command="tag-manage">标签管理</ElDropdownItem>
-                <ElDropdownItem command="score-settings">评分设置</ElDropdownItem>
+                <template v-if="isSecurityPolicy">
+                  <ElDropdownItem command="optimize-log">优化日志</ElDropdownItem>
+                  <ElDropdownItem command="optimize-whitelist">优化加白名单</ElDropdownItem>
+                  <ElDropdownItem command="tag-manage">标签管理</ElDropdownItem>
+                  <ElDropdownItem command="score-settings">评分设置</ElDropdownItem>
+                  <ElDropdownItem command="risk-check">风险策略检查</ElDropdownItem>
+                  <ElDropdownItem command="internet-high-risk-port">互联网高危端口</ElDropdownItem>
+                  <ElDropdownItem command="internal-high-risk-port">内网高危端口</ElDropdownItem>
+                </template>
+                <template v-if="isHitAnalysis">
+                  <ElDropdownItem command="hit-settings">命中设置</ElDropdownItem>
+                </template>
               </ElDropdownMenu>
             </template>
           </ElDropdown>
@@ -347,11 +505,20 @@ watch(pageDocSections, (sections) => {
           :button-text="entry.label"
           :circle="false"
           :tooltip-text="entry.label"
-          business-short-name="安全策略"
+          :business-short-name="pageDocBusinessName"
           :sub-dialog-title="entry.subDialogTitle"
         />
       </div>
       <div v-loading="pageDocLoading" class="page-doc-body">
+        <div v-if="pageDocVersions.length > 1" class="page-doc-version-tabs">
+          <ElButton
+            v-for="(v, i) in pageDocVersions"
+            :key="v.title"
+            size="small"
+            :type="activePageDocVersion === i ? 'primary' : 'default'"
+            @click="activePageDocVersion = i"
+          >{{ v.title }}</ElButton>
+        </div>
         <template v-if="pageDocSections.length">
           <section
             v-for="section in pageDocSections"
@@ -372,7 +539,7 @@ watch(pageDocSections, (sections) => {
             <pre v-show="pageDocExpandedMap[section.key]" class="page-doc-section__content">{{ section.content }}</pre>
           </section>
         </template>
-        <pre v-else class="page-doc-markdown">{{ pageDocContent }}</pre>
+        <pre v-else class="page-doc-markdown">{{ activePageDocVersionContent }}</pre>
       </div>
     </ElDialog>
 
@@ -626,6 +793,7 @@ watch(pageDocSections, (sections) => {
   min-height: 120px;
   max-height: 70vh;
   overflow: auto;
+  color: var(--el-text-color-primary);
 }
 .page-doc-dialog .page-doc-top-actions {
   display: flex;
@@ -637,6 +805,14 @@ watch(pageDocSections, (sections) => {
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 8px;
   background: var(--el-fill-color-extra-light);
+  color: var(--el-text-color-primary);
+}
+.page-doc-dialog .page-doc-version-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
 }
 .page-doc-dialog .page-doc-section {
   border: 1px solid var(--el-border-color-lighter);
@@ -674,6 +850,7 @@ watch(pageDocSections, (sections) => {
   font-family: var(--el-font-family);
   font-size: 13px;
   line-height: 1.7;
+  color: var(--el-text-color-primary);
 }
 .page-doc-dialog .page-doc-markdown {
   margin: 0;
@@ -682,6 +859,7 @@ watch(pageDocSections, (sections) => {
   font-family: var(--el-font-family);
   font-size: 13px;
   line-height: 1.6;
+  color: var(--el-text-color-primary);
 }
 </style>
 

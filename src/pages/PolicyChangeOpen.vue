@@ -27,12 +27,22 @@ import PolicyChangeHeaderActions from '@/components/PolicyChangeHeaderActions.vu
 import PolicyChangeOpenPrototypeDoc from '@/components/PolicyChangeOpenPrototypeDoc.vue';
 import DialogPrototypeDoc from '@/components/DialogPrototypeDoc.vue';
 import PolicyChangeAdjustDialog from '@/components/PolicyChangeAdjustDialog.vue';
+import PolicyChangeAdjustTargetDeviceDialog from '@/components/PolicyChangeAdjustTargetDeviceDialog.vue';
 import TimeFilterBar from '@/components/TimeFilterBar.vue';
 import TableColumnSettingPopover from '@/components/TableColumnSettingPopover.vue';
 import { useTableColumnSettings } from '@/composables/useTableColumnSettings';
 import type { ColumnDef, ColumnFieldDef } from '@/types/table-column-setting';
 import type { AdjustDialogDeviceRow, AdjustSavePayload } from '@/types/policy-change-adjust';
-import { getApprovalMapByPolicyId, submitApprovalRecords, type IssuanceMode } from '@/utils/policyChangeApproval';
+import type { AdjustTargetDeviceCard, AdjustTargetDeviceSavePayload } from '@/types/policy-change-adjust-target-device';
+import { getApprovalMapByPolicyId, submitApprovalRecords, type IssuanceMode, type TimeoutAction } from '@/utils/policyChangeApproval';
+import {
+  MOCK_TOPOLOGY_DEVICES,
+  MOCK_ZONES,
+  MOCK_ALL_POLICIES,
+  MOCK_TOPOLOGY_NODES,
+  MOCK_TOPOLOGY_CONNECTIONS,
+  MOCK_TOPOLOGY_GROUPS,
+} from '@/api/mock/adjust-target-device';
 
 type StatKey = 'all' | 'incomplete' | 'completed' | 'cancelled';
 type RowStatus = 'incomplete' | 'completed' | 'cancelled';
@@ -681,6 +691,8 @@ interface AddDeviceRow {
   approvalTime: string;
   adjustDomain?: string;
   adjustApps?: string[];
+  /** 调整目标设备弹窗确认后的设备卡片快照 */
+  selectedDeviceCards?: AdjustTargetDeviceCard[];
 }
 
 /** 验证提示：含屏蔽下发规则说明（hover） */
@@ -695,9 +707,19 @@ const ADD_VERIFY_BLOCK_TOOLTIP = [
 const addDeviceTableRows = ref<AddDeviceRow[]>([]);
 const deviceRowsByPolicyId = ref<Record<string, AddDeviceRow[]>>({});
 
+/** —— 下发配置弹窗 —— */
 const issuanceConfigVisible = ref(false);
+/** 下发审批：需审批/无需审批 */
+const issuanceNeedApproval = ref<'required' | 'none'>('required');
+/** 下发方式（无需审批时使用）：立即下发/定时下发 */
 const issuanceMode = ref<IssuanceMode>('immediate');
+/** 定时下发时间（无需审批时使用） */
 const issuanceScheduleTime = ref('');
+/** 期望下发时间（需审批时使用） */
+const issuanceExpectedTime = ref('');
+/** 超时处理方式 */
+const issuanceTimeoutAction = ref<TimeoutAction>('resubmit');
+/** 审批超时节点（旧字段，保留兼容） */
 const issuanceApprovalDeadline = ref('');
 const issuanceSubmitContext = ref<{ policyId: string; rows: AddDeviceRow[] } | null>(null);
 
@@ -746,10 +768,82 @@ watch(adjustDialogVisible, (open) => {
   if (!open) adjustTargetRow.value = null;
 });
 
+// ── 调整目标设备弹窗（新） ──
+const adjustTargetDeviceVisible = ref(false);
+/** 当前调整目标设备的策略来源（add/view） */
+const adjustTargetDeviceSource = ref<'add' | 'view'>('add');
+/** 调整目标设备弹窗的当前设备行（用于回写） */
+const adjustTargetDeviceContextRow = ref<AddDeviceRow | null>(null);
+
+/** 计算传给调整目标设备弹窗的策略信息 */
+const adjustTargetDevicePolicyInfo = computed(() => {
+  if (adjustTargetDeviceSource.value === 'add') {
+    return {
+      name: addPolicyName.value.trim() || `策略-${addCurrentRowId.value}`,
+      srcIp: normalizeIpFieldForDisplay(addSrcIp.value) || 'any',
+      dstIp: normalizeIpFieldForDisplay(addDstIp.value) || 'any',
+      service: buildServiceFromAddForm(),
+      domain: addDomain.value.trim() || undefined,
+    };
+  }
+  // view
+  const v = viewRow.value;
+  return {
+    name: v?.name?.trim() || '',
+    srcIp: v?.srcIp || 'any',
+    dstIp: v?.dstIp || 'any',
+    service: v?.service || 'any',
+    domain: v?.domain || undefined,
+  };
+});
+
+/** 获取当前弹窗已有设备卡片（回显） */
+const adjustTargetDeviceInitialCards = computed<AdjustTargetDeviceCard[]>(() => {
+  const row = adjustTargetDeviceContextRow.value;
+  if (!row?.selectedDeviceCards?.length) return [];
+  return row.selectedDeviceCards;
+});
+
+function openAdjustTargetDeviceDialog(source: 'add' | 'view', row?: AddDeviceRow) {
+  adjustTargetDeviceSource.value = source;
+  adjustTargetDeviceContextRow.value = row ?? null;
+  adjustTargetDeviceVisible.value = true;
+}
+
+function onAdjustTargetDeviceConfirm(payload: AdjustTargetDeviceSavePayload) {
+  const row = adjustTargetDeviceContextRow.value;
+  if (!row) return;
+
+  // 将确认的设备卡片保存到行数据中
+  row.selectedDeviceCards = payload.deviceCards;
+
+  // 同步更新"开通目标设备"表格显示
+  // 更新 analysisResult 和相关信息
+  payload.deviceCards.forEach((card, idx) => {
+    const deviceRow = (adjustTargetDeviceSource.value === 'add'
+      ? addDeviceTableRows.value
+      : viewDeviceTableRows.value)[idx];
+    if (deviceRow) {
+      deviceRow.analysisResult = card.needOpen ? 'need' : 'none';
+    }
+  });
+
+  ElMessage.success('目标设备已更新');
+  adjustTargetDeviceVisible.value = false;
+  adjustTargetDeviceContextRow.value = null;
+}
+
+watch(adjustTargetDeviceVisible, (open) => {
+  if (!open) adjustTargetDeviceContextRow.value = null;
+});
+
 watch(issuanceConfigVisible, (open) => {
   if (!open) {
+    issuanceNeedApproval.value = 'required';
     issuanceMode.value = 'immediate';
     issuanceScheduleTime.value = '';
+    issuanceExpectedTime.value = '';
+    issuanceTimeoutAction.value = 'resubmit';
     issuanceApprovalDeadline.value = '';
     issuanceSubmitContext.value = null;
   }
@@ -1002,15 +1096,10 @@ function applyApprovalStateToRows(policyId: string, rows: AddDeviceRow[]) {
   });
 }
 
-function parseDateTimeValue(value: string) {
-  const ts = Date.parse(value.replace(/-/g, '/'));
-  return Number.isNaN(ts) ? NaN : ts;
-}
-
 function submitRowsForApproval(
   policyId: string,
   rows: AddDeviceRow[],
-  config: { issuanceMode: IssuanceMode; scheduledIssueAt?: string; approvalDeadlineAt: string },
+  config: { issuanceMode: IssuanceMode; scheduledIssueAt?: string; approvalDeadlineAt: string; timeoutAction: TimeoutAction },
   options?: { silent?: boolean },
 ) {
   if (rows.length === 0) {
@@ -1035,8 +1124,11 @@ function openIssuanceConfig(policyId: string, rows: AddDeviceRow[]) {
     return;
   }
   issuanceSubmitContext.value = { policyId, rows };
+  issuanceNeedApproval.value = 'required';
   issuanceMode.value = 'immediate';
   issuanceScheduleTime.value = '';
+  issuanceExpectedTime.value = '';
+  issuanceTimeoutAction.value = 'resubmit';
   issuanceApprovalDeadline.value = '';
   issuanceConfigVisible.value = true;
 }
@@ -1044,35 +1136,44 @@ function openIssuanceConfig(policyId: string, rows: AddDeviceRow[]) {
 function confirmIssuanceConfig() {
   const ctx = issuanceSubmitContext.value;
   if (!ctx) return;
-  if (!issuanceApprovalDeadline.value.trim()) {
-    ElMessage.warning('请选择审批超时节点');
-    return;
-  }
-  if (issuanceMode.value === 'scheduled' && !issuanceScheduleTime.value.trim()) {
-    ElMessage.warning('请选择指定时间');
-    return;
-  }
-  if (issuanceMode.value === 'scheduled') {
-    const scheduledTs = parseDateTimeValue(issuanceScheduleTime.value.trim());
-    const deadlineTs = parseDateTimeValue(issuanceApprovalDeadline.value.trim());
-    if (!Number.isNaN(scheduledTs) && !Number.isNaN(deadlineTs) && deadlineTs > scheduledTs) {
-      ElMessage.warning('审批超时节点不能晚于指定时间');
+
+  if (issuanceNeedApproval.value === 'required') {
+    // 需审批分支
+    if (!issuanceExpectedTime.value.trim()) {
+      ElMessage.warning('请选择期望下发时间');
       return;
     }
+    submitRowsForApproval(
+      ctx.policyId,
+      ctx.rows,
+      {
+        issuanceMode: 'scheduled',
+        scheduledIssueAt: issuanceExpectedTime.value.trim(),
+        approvalDeadlineAt: issuanceExpectedTime.value.trim(),
+        timeoutAction: issuanceTimeoutAction.value,
+      },
+      { silent: true },
+    );
+    issuanceConfigVisible.value = false;
+    issuanceSubmitContext.value = null;
+    ElMessage.success('已提交等待管理员审批');
+  } else {
+    // 无需审批分支：直接下发
+    if (issuanceMode.value === 'scheduled' && !issuanceScheduleTime.value.trim()) {
+      ElMessage.warning('请选择指定时间');
+      return;
+    }
+    // 直接更新行状态
+    ctx.rows.forEach((row) => {
+      row.execStatusTag = issuanceMode.value === 'immediate' ? '下发成功' : '待下发';
+      row.execStatusTime = issuanceMode.value === 'immediate' ? new Date().toISOString() : '';
+      row.approvalStatus = '未提交';
+      row.approvalSubmitTime = '';
+    });
+    issuanceConfigVisible.value = false;
+    issuanceSubmitContext.value = null;
+    ElMessage.success(issuanceMode.value === 'immediate' ? '已立即下发' : '已提交定时下发');
   }
-  submitRowsForApproval(
-    ctx.policyId,
-    ctx.rows,
-    {
-      issuanceMode: issuanceMode.value,
-      scheduledIssueAt: issuanceMode.value === 'scheduled' ? issuanceScheduleTime.value.trim() : '',
-      approvalDeadlineAt: issuanceApprovalDeadline.value.trim(),
-    },
-    { silent: true },
-  );
-  issuanceConfigVisible.value = false;
-  issuanceSubmitContext.value = null;
-  ElMessage.success('已提交等待管理员审批');
 }
 
 function onSubmitAddDialogApproval() {
@@ -1926,40 +2027,44 @@ async function onBatchDelete() {
             <div class="policy-open__stat-tags">
               <ElTag
                 class="policy-open__stat-tag"
+                size="large"
                 :effect="statFilter === 'all' ? 'dark' : 'plain'"
-                type="success"
+                :type="statFilter === 'all' ? 'success' : 'info'"
                 @click="statFilter = 'all'"
               >
-                全部 {{ statCounts.all }}
+                全部({{ statCounts.all }})
               </ElTag>
               <ElTag
                 class="policy-open__stat-tag"
+                size="large"
                 :effect="statFilter === 'incomplete' ? 'dark' : 'plain'"
-                type="warning"
+                :type="statFilter === 'incomplete' ? 'warning' : 'info'"
                 @click="statFilter = 'incomplete'"
               >
-                未完成 {{ statCounts.incomplete }}
+                未完成({{ statCounts.incomplete }})
               </ElTag>
               <ElTag
                 class="policy-open__stat-tag"
+                size="large"
                 :effect="statFilter === 'completed' ? 'dark' : 'plain'"
-                type="primary"
+                :type="statFilter === 'completed' ? 'primary' : 'info'"
                 @click="statFilter = 'completed'"
               >
-                已完成 {{ statCounts.completed }}
+                已完成({{ statCounts.completed }})
               </ElTag>
               <ElTag
                 class="policy-open__stat-tag"
+                size="large"
                 :effect="statFilter === 'cancelled' ? 'dark' : 'plain'"
                 type="info"
                 @click="statFilter = 'cancelled'"
               >
-                已取消 {{ statCounts.cancelled }}
+                已取消({{ statCounts.cancelled }})
               </ElTag>
             </div>
           </div>
           <div class="policy-open__top-bar-time">
-            <TimeFilterBar v-model="dateRange" />
+            <TimeFilterBar v-model="dateRange" mode="shortcut" />
           </div>
         </div>
 
@@ -2212,7 +2317,7 @@ async function onBatchDelete() {
                         <ElTag
                           :type="(row as OpenRow).action === 'allow' ? 'success' : 'danger'"
                           size="small"
-                          effect="plain"
+                          effect="light"
                         >
                           {{ (row as OpenRow).action === 'allow' ? '允许' : '拒绝' }}
                         </ElTag>
@@ -2345,7 +2450,7 @@ async function onBatchDelete() {
     <!-- 新建：未点「保存并分析」为图1；点击后为图2（收起「其他信息」、表格展示分析结果） -->
     <ElDialog
       v-model="addVisible"
-      width="1120px"
+      width="960px"
       class="policy-open-add-dialog"
       align-center
       destroy-on-close
@@ -2548,11 +2653,11 @@ async function onBatchDelete() {
             <span class="policy-open-add__section-title">开通目标设备</span>
           </div>
           <div class="table-toolbar policy-open-add__device-toolbar">
-            <ElButton type="primary" size="small" :disabled="!addDialogAnalyzed">调整目标设备</ElButton>
+            <ElButton type="primary" size="small" @click="openAdjustTargetDeviceDialog('add', addDeviceTableRows[0])">调整目标设备</ElButton>
             <ElButton type="primary" size="small" :disabled="!addDialogAnalyzed" @click="onSubmitAddDialogApproval"
               >下发配置命令</ElButton
             >
-            <ElButton type="primary" size="small" :disabled="!addDialogAnalyzed">回撤</ElButton>
+            <ElButton type="warning" size="small" :disabled="!addDialogAnalyzed">回撤</ElButton>
           </div>
           <div class="policy-table-container policy-open-add__table-wrap">
             <ElTable
@@ -2689,7 +2794,7 @@ async function onBatchDelete() {
                         <div>
                           <ElTag
                             size="small"
-                            effect="plain"
+                            effect="light"
                             :type="execStatusTagType(row.execStatusTag)"
                           >
                             {{ row.execStatusTag }}
@@ -2821,13 +2926,13 @@ async function onBatchDelete() {
       </div>
       <template #footer>
         <div class="policy-open-add__footer">
-          <ElButton type="danger" plain size="small" @click="onAddManualEnd">手动结束</ElButton>
-          <ElButton size="small" @click="addVisible = false">关闭窗口</ElButton>
+          <ElButton type="danger" @click="onAddManualEnd">手动结束</ElButton>
+          <ElButton @click="addVisible = false">关闭窗口</ElButton>
         </div>
       </template>
     </ElDialog>
 
-    <ElDialog v-model="importVisible" width="620px" destroy-on-close @closed="resetImportDialog">
+    <ElDialog v-model="importVisible" width="600px" destroy-on-close @closed="resetImportDialog">
       <template #header="{ titleId, titleClass }">
         <div class="dialog-title-with-doc">
           <span :id="titleId" :class="titleClass">导入策略开通</span>
@@ -2858,7 +2963,9 @@ async function onBatchDelete() {
             class="policy-open-import__invalid-tip"
           >
             <span>发现{{ importInvalidRows.length }}条无效策略</span>
-            <ElButton link type="primary" :icon="Download" @click="downloadInvalidRows" />
+            <ElTooltip content="下载无效行" placement="top">
+              <ElButton link type="primary" :icon="Download" @click="downloadInvalidRows" />
+            </ElTooltip>
           </div>
         </div>
 
@@ -2917,11 +3024,25 @@ async function onBatchDelete() {
       @save="onAdjustDialogSave"
     />
 
+<!-- 调整目标设备弹窗（新） -->
+    <PolicyChangeAdjustTargetDeviceDialog
+      v-model="adjustTargetDeviceVisible"
+      :policy-info="adjustTargetDevicePolicyInfo"
+      :topology-devices="MOCK_TOPOLOGY_DEVICES"
+      :topology-nodes="MOCK_TOPOLOGY_NODES"
+      :topology-connections="MOCK_TOPOLOGY_CONNECTIONS"
+      :topology-groups="MOCK_TOPOLOGY_GROUPS"
+      :zones="MOCK_ZONES"
+      :all-policies="MOCK_ALL_POLICIES"
+      :initial-device-cards="adjustTargetDeviceInitialCards"
+      @confirm="onAdjustTargetDeviceConfirm"
+    />
+
     <!-- 查看：回显开通信息与目标设备，按设备状态控制是否可编辑 -->
     <ElDialog
       v-model="viewVisible"
       title="查看"
-      width="1120px"
+      width="960px"
       class="policy-open-add-dialog"
       align-center
       destroy-on-close
@@ -3104,11 +3225,11 @@ async function onBatchDelete() {
               <span class="policy-open-add__section-title">开通目标设备</span>
             </div>
             <div class="table-toolbar policy-open-add__device-toolbar">
-              <ElButton type="primary" size="small" :disabled="viewDeviceActionsDisabled">调整目标设备</ElButton>
+              <ElButton type="primary" size="small" @click="openAdjustTargetDeviceDialog('view', viewDeviceTableRows[0])">调整目标设备</ElButton>
               <ElButton type="primary" size="small" :disabled="viewDeviceActionsDisabled" @click="onSubmitViewDialogApproval"
                 >下发配置命令</ElButton
               >
-              <ElButton type="primary" size="small" :disabled="viewDeviceActionsDisabled">回撤</ElButton>
+              <ElButton type="warning" size="small" :disabled="viewDeviceActionsDisabled">回撤</ElButton>
             </div>
             <div class="policy-table-container policy-open-add__table-wrap">
               <ElTable
@@ -3196,7 +3317,7 @@ async function onBatchDelete() {
                   <template #default="{ row }">
                     <div class="policy-open-add__exec-cell">
                       <div>
-                        <ElTag size="small" effect="plain" :type="execStatusTagType(row.execStatusTag)">
+                        <ElTag size="small" effect="light" :type="execStatusTagType(row.execStatusTag)">
                           {{ row.execStatusTag }}
                         </ElTag>
                       </div>
@@ -3315,21 +3436,19 @@ async function onBatchDelete() {
         <div class="policy-open-add__footer">
           <ElButton
             type="danger"
-            plain
-            size="small"
             :disabled="!viewRow || viewRow.rowStatus === 'cancelled'"
             @click="onViewManualEnd"
           >
             手动结束
           </ElButton>
-          <ElButton size="small" @click="viewVisible = false">关闭窗口</ElButton>
+          <ElButton @click="viewVisible = false">关闭窗口</ElButton>
         </div>
       </template>
     </ElDialog>
 
     <ElDialog
       v-model="issuanceConfigVisible"
-      width="480px"
+      width="520px"
       align-center
       destroy-on-close
     >
@@ -3339,33 +3458,64 @@ async function onBatchDelete() {
           <DialogPrototypeDoc doc-key="policy-change-open-issuance-config" business-short-name="策略开通" />
         </div>
       </template>
-      <ElForm label-width="84px" size="small">
-        <ElFormItem label="下发方式" required>
-          <ElRadioGroup v-model="issuanceMode">
-            <ElRadio label="immediate">立即下发</ElRadio>
-            <ElRadio label="scheduled">定时下发</ElRadio>
+      <ElForm label-width="100px" size="small">
+        <!-- ① 下发审批开关 -->
+        <ElFormItem label="下发审批" required>
+          <ElRadioGroup v-model="issuanceNeedApproval">
+            <ElRadio label="required">需审批</ElRadio>
+            <ElRadio label="none">无需审批</ElRadio>
           </ElRadioGroup>
         </ElFormItem>
-        <ElFormItem v-if="issuanceMode === 'scheduled'" label="指定时间" required>
-          <ElDatePicker
-            v-model="issuanceScheduleTime"
-            type="datetime"
-            placeholder="选择指定时间"
-            format="YYYY-MM-DD HH:mm:ss"
-            value-format="YYYY-MM-DD HH:mm:ss"
-            style="width: 240px"
-          />
-        </ElFormItem>
-        <ElFormItem label="审批超时节点" required>
-          <ElDatePicker
-            v-model="issuanceApprovalDeadline"
-            type="datetime"
-            placeholder="选择审批超时时间"
-            format="YYYY-MM-DD HH:mm:ss"
-            value-format="YYYY-MM-DD HH:mm:ss"
-            style="width: 240px"
-          />
-        </ElFormItem>
+
+        <!-- ② 需审批 → 期望下发时间 + 超时处理 -->
+        <template v-if="issuanceNeedApproval === 'required'">
+          <ElFormItem label="期望下发时间" required>
+            <ElDatePicker
+              v-model="issuanceExpectedTime"
+              type="datetime"
+              placeholder="选择期望下发时间"
+              format="YYYY-MM-DD HH:mm"
+              value-format="YYYY-MM-DD HH:mm"
+              style="width: 100%"
+            />
+          </ElFormItem>
+          <ElFormItem label="超时处理" required>
+            <div class="policy-open-issuance__timeout-wrap">
+              <ElRadioGroup v-model="issuanceTimeoutAction">
+                <ElRadio label="resubmit">重新提交（发起人）</ElRadio>
+                <ElRadio label="approverSpecify">审批人指定下发时间</ElRadio>
+              </ElRadioGroup>
+              <div class="policy-open-issuance__timeout-tip">
+                <template v-if="issuanceTimeoutAction === 'resubmit'">
+                  超时后审批人不可操作，需发起人修改后重新提交
+                </template>
+                <template v-else>
+                  超时后审批人仍可同意，并选择立即下发或指定时间下发
+                </template>
+              </div>
+            </div>
+          </ElFormItem>
+        </template>
+
+        <!-- ③ 无需审批 → 下发方式 -->
+        <template v-if="issuanceNeedApproval === 'none'">
+          <ElFormItem label="下发方式" required>
+            <ElRadioGroup v-model="issuanceMode">
+              <ElRadio label="immediate">立即下发</ElRadio>
+              <ElRadio label="scheduled">指定时间</ElRadio>
+            </ElRadioGroup>
+          </ElFormItem>
+          <ElFormItem v-if="issuanceMode === 'scheduled'" label="指定时间" required>
+            <ElDatePicker
+              v-model="issuanceScheduleTime"
+              type="datetime"
+              placeholder="选择时间"
+              format="YYYY-MM-DD HH:mm"
+              value-format="YYYY-MM-DD HH:mm"
+              style="width: 100%"
+            />
+          </ElFormItem>
+        </template>
       </ElForm>
       <template #footer>
         <ElButton size="small" @click="issuanceConfigVisible = false">取消</ElButton>
@@ -3401,6 +3551,18 @@ async function onBatchDelete() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.policy-open-issuance__timeout-wrap {
+  width: 100%;
+}
+
+.policy-open-issuance__timeout-tip {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.4;
+  margin-top: 6px;
+  padding-left: 2px;
 }
 
 /* 页体卡片：占满主区域高度，内部滚动不把横向条沉到整页底部（见 UI 规范 4.2） */

@@ -33,7 +33,7 @@ export const SUBSYSTEMS: SubsystemDefinition[] = [
       zh: '平台全部功能一览。',
       en: 'Complete overview of platform capabilities.',
     },
-    defaultPath: '/',
+    defaultPath: '/device-overview',
     iconSrc: defaultIcon,
     icon: Monitor,
     menuCount: 3,

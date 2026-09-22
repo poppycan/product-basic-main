@@ -49,18 +49,115 @@ a:hover {
   --font-family-base:
     system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC',
     Roboto, Arial, 'Noto Sans', sans-serif;
+
+  /* ── 硬件监控页（DeviceOverview）骨架色：浅色档（存量深色归属深色主题后补充的浅色效果） ── */
+  --dov-bg-page: #ffffff;
+  --dov-bg-panel: #ffffff;
+  --dov-bg-deep: #ffffff;
+  --dov-bg-soft: #f5f7fa;
+  --dov-border: #dcdfe6;
+  --dov-border-soft: #ebeef5;
+  --dov-text: #303133;
+  --dov-text-strong: #303133;
+  --dov-text-secondary: #909399;
+  --dov-accent: var(--el-color-primary);
+
+  /* ── 状态语义色：浅色档（浅底 + 设计稿功能色字） ── */
+  --dov-status-success-bg: #e8f8ef;
+  --dov-status-success-text: #00ab79;
+  --dov-status-success-border: #bfe6cd;
+  --dov-status-danger-bg: #fdeceb;
+  --dov-status-danger-text: #fa3f3f;
+  --dov-status-danger-border: #f2c9c4;
+  --dov-status-warning-bg: #fdf4e2;
+  --dov-status-warning-text: #c26100;
+  --dov-status-warning-border: #f0dcae;
+  --dov-status-info-bg: #e8f1fd;
+  --dov-status-info-text: #325cd8;
+  --dov-status-muted: #c0c4cc; /* 灰色状态点/禁用 */
 }
 
-[data-theme='dark'] {
-  --color-background: #111d29;
-  --color-background-soft: #17283a;
-  --color-surface: #162433;
-  --color-text: #f3f4f6;
-  --color-text-secondary: #94a3b8;
-  --color-border: #334155;
+/* 深色主题：选择器加 html 前缀提高特异性，确保覆盖 Element Plus 的 :root 变量 */
+html[data-theme='dark'] {
+  /* ── 页面级变量（对齐设计稿「颜色」画板蓝色档中性色 9~14） ── */
+  --color-background: #1f283a; /* 中性色14 页面背景 */
+  --color-background-soft: #20273c; /* 分区面板底（检索/筛选/tag-panel） */
+  --color-surface: #1f283a; /* 卡片表面 */
+  --color-text: #d5d3e0; /* 中性色9 标题/重要文字 */
+  --color-text-secondary: #b7b5bf; /* 中性色10 常规正文 */
+  --color-border: #373d4e; /* 中性色13 分割线/边框 */
   --color-side-nav: #041425;
   --color-side-nav-text: #f3f7ff;
   --color-top-nav-bg: #040e1c;
   --color-top-nav-border: rgba(123, 178, 255, 0.18);
   --color-top-nav-text: #f7fbff;
+
+  /* ── 硬件监控页（DeviceOverview）骨架色：深色档（存量深色效果，保持现状） ── */
+  --dov-bg-page: #0d1117;
+  --dov-bg-panel: #1c2128;
+  --dov-bg-deep: #161b22;
+  --dov-bg-soft: #21262d;
+  --dov-border: #30363d;
+  --dov-border-soft: #21262d;
+  --dov-text: #c9d1d9;
+  --dov-text-strong: #e6edf3;
+  --dov-text-secondary: #8b949e;
+  --dov-accent: #58a6ff;
+
+  /* ── 状态语义色：深色档（存量深色效果，保持现状） ── */
+  --dov-status-success-bg: #12261a;
+  --dov-status-success-text: #3fb950;
+  --dov-status-success-border: #1a4d2e;
+  --dov-status-danger-bg: #2d1410;
+  --dov-status-danger-text: #f85149;
+  --dov-status-danger-border: #5c1f17;
+  --dov-status-warning-bg: #2d2410;
+  --dov-status-warning-text: #d29922;
+  --dov-status-warning-border: #5c4a17;
+  --dov-status-info-bg: #1a2d3d;
+  --dov-status-info-text: #58a6ff;
+  --dov-status-muted: #484f58;
+
+  /* ── EP 组件变量（深色主题下 Element Plus 组件自动适配） ── */
+  /* 文字（设计稿蓝色档中性色 9~12：9 标题 / 10 正文 / 辅助与占位提亮保证可读 / 11 禁用） */
+  --el-text-color-primary: #d5d3e0;
+  --el-text-color-regular: #b7b5bf;
+  --el-text-color-secondary: #8b949e;
+  --el-text-color-placeholder: #8b949e;
+  --el-text-color-disabled: #5f5c70;
+  /* 背景 */
+  --el-bg-color: #1f283a;
+  --el-bg-color-page: #1f283a;
+  --el-bg-color-overlay: #1f283a;
+  /* 填充 */
+  --el-fill-color-blank: #1f283a;
+  --el-fill-color: #20273c;
+  --el-fill-color-light: #1e2949; /* 设计稿蓝 3 号色：hover 背景 */
+  --el-fill-color-lighter: #20273c;
+  --el-fill-color-extra-light: #242d42;
+  --el-fill-color-dark: #1a2132;
+  --el-fill-color-darker: #141a28;
+  /* 边框（以中性色13 #373D4E 为基准分层） */
+  --el-border-color: #373d4e;
+  --el-border-color-light: #2e3444;
+  --el-border-color-lighter: #262c3a;
+  --el-border-color-extra-light: #20263a;
+  --el-border-color-dark: #4a5165;
+  --el-border-color-darker: #5a627a;
+  /* 禁用 */
+  --el-disabled-bg-color: #20273c;
+  --el-disabled-text-color: #5f5c70;
+  --el-disabled-border-color: #373d4e;
+  /* 中性色 info：文字/图标提亮保证可读（底阶保持设计稿分层） */
+  --el-color-info: #8b949e;
+  --el-color-info-dark-2: #757a88;
+  --el-color-info-light-3: #373d4e;
+  --el-color-info-light-5: #2e3444;
+  --el-color-info-light-7: #262c3a;
+  --el-color-info-light-8: #20273c;
+  --el-color-info-light-9: #1f283a;
+  --el-color-info-rgb: 139, 148, 158;
+  /* 遮罩 */
+  --el-mask-color: rgba(8, 12, 24, 0.6);
+  --el-mask-color-extra-light: rgba(8, 12, 24, 0.3);
 }

@@ -1,7 +1,10 @@
 # 文档总索引（第一批）
 
 ## 功能页
+- platform-center/device-config
+- platform-center/device-management-device-overview
 - policy-analysis/security-policy
+- policy-analysis/config-overview
 - policy-analysis/hit-analysis
 - policy-change/open
 - policy-change/inheritance
@@ -11,11 +14,23 @@
 - policy-change/modify
 - policy-change/edit
 - policy-change/recycle
+- alert-center
+- compliance-analysis
+- compliance-analysis/matrix
+- compliance-analysis/high-risk-port
+- compliance-analysis/risk-check
+- compliance-analysis/ignore
+- compliance-analysis/tasks
+- compliance-analysis/logs
 
 ## 弹窗页
+- policy-analysis/hit-analysis/dialogs/policy-analysis-hit-analysis
+- policy-analysis/hit-analysis/dialogs/policy-analysis-hit-analysis-report
 - policy-change/open/dialogs/policy-change-open-add
 - policy-change/open/dialogs/policy-change-open-adjust
 - policy-change/nat-open/dialogs/policy-change-nat-open-add
+- alert-center/dialogs/alert-detail
+- alert-center/dialogs/alert-process
 
 ## 公共组件
 - docs/spec/components/index.md

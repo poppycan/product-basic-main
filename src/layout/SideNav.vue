@@ -30,7 +30,7 @@ const visibleMenuItems = computed(() => menuItems.value.slice(0, DEFAULT_VISIBLE
 const moreMenuItems = computed(() => menuItems.value.slice(DEFAULT_VISIBLE_MENU_COUNT));
 
 function isActive(path: string) {
-  return route.path === path;
+  return route.path === path || route.path.startsWith(`${path}/`);
 }
 
 function resolveTitle(title: { zh: string; en: string }) {

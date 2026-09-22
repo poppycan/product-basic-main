@@ -1,0 +1,59 @@
+/* 关键词联想浮窗（ElAutocomplete 下拉，teleported 到 body，需全局样式） */
+.el-autocomplete__popper.keyword-suggest-popper .el-autocomplete-suggestion {
+  width: 400px;
+  max-width: calc(100vw - 32px);
+}
+
+.el-autocomplete__popper.keyword-suggest-popper .el-autocomplete-suggestion__wrap {
+  max-height: 320px;
+}
+
+.el-autocomplete__popper.keyword-suggest-popper li {
+  line-height: 1.5;
+  height: auto;
+  padding: 6px 12px;
+  white-space: normal;
+  word-break: break-all;
+}
+
+.keyword-suggest-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+}
+
+.keyword-suggest-item__field {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.keyword-suggest-item__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+}
+
+.keyword-suggest-item__value {
+  flex-shrink: 0;
+  margin-left: auto;
+  word-break: break-all;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.keyword-suggest-item__value em.kw-hit {
+  font-style: normal;
+  color: var(--el-color-primary);
+  font-weight: 600;
+}

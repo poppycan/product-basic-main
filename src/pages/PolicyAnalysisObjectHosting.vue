@@ -580,7 +580,7 @@ function pullRowSelectable(row: PullCandidate) {
       </template>
     </ElDialog>
 
-    <ElDialog v-model="pullDialogVisible" width="760px">
+    <ElDialog v-model="pullDialogVisible" width="800px">
       <template #header="{ titleId, titleClass }">
         <div class="dialog-title-with-doc">
           <span :id="titleId" :class="titleClass">从设备拉取并托管</span>

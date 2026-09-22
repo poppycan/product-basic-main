@@ -1,5 +1,5 @@
-<script setup lang="ts">
-import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
+·<script setup lang="ts">
+import { computed, inject, nextTick, onMounted, onUnmounted, reactive, ref, watch, type Ref } from 'vue';
 import {
   ElButton,
   ElDialog,
@@ -19,70 +19,120 @@ import {
   ElTooltip,
   ElMessage,
   ElPopover,
-  ElProgress,
+  ElDatePicker,
   ElCheckbox,
   ElCheckboxGroup,
+  ElRadioGroup,
+  ElRadioButton,
   ElSwitch,
   ElUpload,
+  ElMessageBox,
 } from 'element-plus';
 import {
-  Refresh,
   Search,
   Star,
   ArrowDown,
   ArrowUp,
-  WarningFilled,
-  MoreFilled,
   SetUp,
   Close,
-  Setting,
   Plus,
   InfoFilled,
   Edit,
   Top,
   Bottom,
-  View,
   Hide,
   DArrowLeft,
   DArrowRight,
+  Delete,
   Rank,
   Operation,
+  Download,
+  Tickets,
+  TrendCharts,
+  Monitor,
+  Folder,
+  Link,
+  Grid,
+  View,
+  Clock,
+  CircleCheckFilled,
+  CircleCloseFilled,
+  CopyDocument,
+  Refresh,
+  RefreshRight,
 } from '@element-plus/icons-vue';
 import DeviceTreeLayoutShell from '@/components/DeviceTreeLayoutShell.vue';
 import PageContent from '@/components/PageContent.vue';
-import DeviceTreeSingle from '@/components/设备树.单选.vue';
+import DeviceTreeMultiple from '@/components/设备树.复选.vue';
 import DialogPrototypeDoc from '@/components/DialogPrototypeDoc.vue';
+import PageHeader from '@/components/PageHeader.vue';
+import PageHeaderDocIcon from '@/components/PageHeaderDocIcon.vue';
+import PolicyDetailDialog from '@/components/PolicyDetailDialog.vue';
+import TableSortSettingPopover from '@/components/TableSortSettingPopover.vue';
+import PolicyConvergeInfo from '@/components/PolicyConvergeInfo.vue';
+import PolicyConvergeCommand from '@/components/PolicyConvergeCommand.vue';
+import { usePolicyConverge } from '@/composables/usePolicyConverge';
 import {
   mockTagStats,
   mockBusinessTagList,
   mockPolicies,
-  searchPolicies,
+  searchHitAnalysisPolicies,
+  mockDeviceTree,
   tokenizeQuery,
-  normalCompareOpEnabledForTarget,
   extraFiltersHasAny,
   SECURITY_POLICY_SCORE_LEVEL_META,
   SECURITY_POLICY_SCORE_TYPE_META,
 } from '@/api/mock/security-policy';
-import type { BusinessTagItem } from '@/api/mock/security-policy';
+import * as echarts from 'echarts';
+import { generateHitAnalysisData } from '@/api/mock/security-policy';
+import { calculateHitRates, generateConvergence, compactIpMask, type ConvergeConfig, type HitRateResult, type ConvergeDimensionData, type ConvergeRowData, type ConvergeActionType, CONVERGE_ACTION_LABELS, CONVERGE_PORT_ACTION_LABELS, computeAvailableActions, getDefaultConvergeAction, computeObjectName, computeConvergedValue, checkObjectReferencedByOtherPolicies } from '@/utils/converge-engine';
+import { useTableSortSettings } from '@/composables/useTableSortSettings';
+import { useKeywordSuggest, highlightMatch } from '@/composables/useKeywordSuggest';
+import { useRouter } from 'vue-router';
+import { useNewChangeOpenManageStore } from '@/stores/newChangeOpenManage';
+import { exportPolicyExcel } from '@/utils/policy-export';
+import type { BusinessTagItem, SuggestMatch } from '@/api/mock/security-policy';
+import type { HitAnalysisData, HitTrendPoint, HitStatItem, PolicyAccessRecord } from '@/types/security-policy';
 import type {
+  DeviceGroup,
   NatRule,
   PolicyRow,
   SearchParams,
   TagFilterItem,
   CommonSearchItem,
-  NormalSearchTarget,
   NormalCompareOp,
   SecurityPolicyScoreLevelKey,
   SecurityPolicyScoreReportItem,
   SecurityPolicyExtraFilters,
+  FirewallDevice,
+  AdvancedExprNode,
 } from '@/types/security-policy';
+import IpIdentityIcon from '@/components/IpIdentityIcon.vue';
+import { useAssetInventoryStore } from '@/stores/assetInventory';
+import { extractSingleIps } from '@/utils/ip';
 
 const STORAGE_KEY = 'hitAnalysis.commonSearches';
 const MAX_COMMON = 5;
 const scoreSettingsVersion = inject<Ref<number>>('securityPolicyScoreSettingsVersion', ref(0));
 
-// ---------- 左侧设备树（单选） ----------
-const selectedDeviceId = ref<string | null>(null);
+// ---------- 左侧设备树（复选） ----------
+const selectedDeviceIds = ref<string[]>([]);
+
+/** 设备树过滤模式：全部设备 / 仅命中分析设备 */
+const deviceFilterMode = ref<'all' | 'hit-analysis'>('hit-analysis');
+
+/** 根据过滤模式过滤设备组 */
+const filteredDeviceGroups = computed<DeviceGroup[]>(() => {
+  const groups = mockDeviceTree;
+  if (deviceFilterMode.value === 'all') return groups;
+  // 'hit-analysis' 模式：只保留启用了命中分析的设备
+  return groups
+    .map((g) => ({
+      ...g,
+      children: g.children.filter((d) => d.policyAnalysisEnabled === true),
+    }))
+    .filter((g) => g.children.length > 0);
+});
 
 // ---------- 检索（精简大气：单输入框 + 图标） ----------
 type AdvancedValueType = 'ip' | 'port' | 'protocol' | 'action' | 'text' | 'number';
@@ -93,16 +143,101 @@ interface AdvancedField {
   valueType: AdvancedValueType;
 }
 
-interface NormalSegmentFieldDef {
-  key: string;
-  label: string;
-  placeholder: string;
-  options?: Array<{ value: string; label: string }>;
-}
-
 const searchMode = ref<'normal' | 'advanced'>('normal');
 /** 高级为字段构建表达式时的回显 */
 const searchInput = ref('');
+
+/** 格式化最近命中时间为友好显示 */
+function formatLastHitTime(timeStr: string | undefined | null): { text: string; isWarning: boolean } | null {
+  if (!timeStr) return null;
+  const now = new Date();
+  const hitTime = new Date(timeStr);
+  const diffMs = now.getTime() - hitTime.getTime();
+  const diffSec = Math.floor(diffMs / 1000);
+  const diffMin = Math.floor(diffSec / 60);
+  const diffHour = Math.floor(diffMin / 60);
+
+  if (diffSec < 60) return { text: '刚刚', isWarning: false };
+  if (diffMin < 60) return { text: `${diffMin}分钟前`, isWarning: false };
+  if (diffHour < 24) return { text: `${diffHour}小时前`, isWarning: true };
+
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const hitDate = new Date(hitTime.getFullYear(), hitTime.getMonth(), hitTime.getDate());
+
+  const dayDiff = Math.floor((today.getTime() - hitDate.getTime()) / 86400000);
+  if (dayDiff === 0) return { text: '今天', isWarning: false };
+  if (dayDiff === 1) return { text: '昨天', isWarning: false };
+  if (dayDiff <= 5) return { text: `${dayDiff}天前`, isWarning: dayDiff >= 3 };
+
+  return { text: `${dayDiff}天前`, isWarning: true };
+}
+
+/** 当左侧设备树单选时，获取选中设备的采集概述 */
+const selectedDeviceOverview = computed<{
+  deviceName: string;
+  accessDataLink: string;
+  syslogClientIp: string;
+  lastHitTimeDisplay: { text: string; isWarning: boolean } | null;
+  isConfigured: boolean; // 是否有任意关联（链路或syslog）
+} | null>(() => {
+  if (selectedDeviceIds.value.length !== 1) return null;
+  const deviceId = selectedDeviceIds.value[0];
+  // 在所有可见设备中查找
+  for (const group of filteredDeviceGroups.value) {
+    for (const dev of group.children) {
+      if (dev.id === deviceId) {
+        const hasLink = !!dev.accessDataLink;
+        const hasSyslog = !!dev.syslogClientIp;
+        return {
+          deviceName: dev.name,
+          accessDataLink: dev.accessDataLink || '未配置',
+          syslogClientIp: dev.syslogClientIp || '未配置',
+          lastHitTimeDisplay: formatLastHitTime(dev.lastHitTime),
+          isConfigured: hasLink || hasSyslog,
+        };
+      }
+    }
+  }
+  return null;
+});
+
+/** 设备采集统计 - 仅统计当前可见设备（选中或全部） */
+const deviceCollectionStats = computed(() => {
+  const allDevices: FirewallDevice[] = [];
+  for (const group of filteredDeviceGroups.value) {
+    for (const dev of group.children) {
+      allDevices.push(dev);
+    }
+  }
+  // 若选中了设备则只统计选中的
+  const targetDevices = selectedDeviceIds.value.length > 0
+    ? allDevices.filter(d => selectedDeviceIds.value.includes(d.id))
+    : allDevices;
+  const total = targetDevices.length;
+  let syslogAbnormal = 0;
+  let dataAbnormal = 0;
+  let noConfig = 0;
+  for (const dev of targetDevices) {
+    const hasFetch = !!dev.fetchMode;
+    const fetchFailed = dev.lastFetchSuccess === false;
+    if (!hasFetch) {
+      noConfig++;
+      continue;
+    }
+    // 模拟：ssh/api/agent 可同时支持 syslog+数据采集，config-import 仅数据
+    if (fetchFailed) {
+      if (dev.fetchMode !== 'config-import') syslogAbnormal++;
+      if (dev.fetchMode !== 'agent') dataAbnormal++;
+    }
+  }
+  // 确保异常数不超过总数
+  return {
+    total,
+    syslogAbnormal: Math.min(syslogAbnormal, total),
+    dataAbnormal: Math.min(dataAbnormal, total),
+    noConfig,
+  };
+});
 
 const SCORE_LEVEL_SEARCH_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '高风险', label: '高风险' },
@@ -111,37 +246,35 @@ const SCORE_LEVEL_SEARCH_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '无风险', label: '无风险' },
 ];
 
-/** 检索栏下方：IP 条件（仅对 IP 类分段参与 mock 比较） */
-const IP_COMPARE_OPTIONS: { value: NormalCompareOp; label: string }[] = [
-  { value: '=', label: 'IP=' },
-  { value: '>=', label: 'IP≥' },
-  { value: '<=', label: 'IP≤' },
-  { value: '>', label: 'IP>' },
-  { value: '<', label: 'IP<' },
-];
-
-/** 固定六段：IP、源 IP、目的 IP、目的端口、名称、关键字 */
-const normalSearchTarget = ref<NormalSearchTarget>('fixed_quad');
-const normalSegmentValues = ref<string[]>(['', '', '', '', '', '']);
+const normalSearchText = ref('');
 const normalCompareOp = ref<NormalCompareOp>('=');
 
-const normalSegmentFieldDefs = computed<NormalSegmentFieldDef[]>(() => [
-  { key: 'ip', label: 'IP', placeholder: '支持 IP、IP 段、IP/24、多值' },
-  { key: 'srcIp', label: '源', placeholder: '支持 IP、IP 段、多值' },
-  { key: 'dstIp', label: '目的', placeholder: '支持 IP、IP 段、多值' },
-  { key: 'port', label: '端口', placeholder: '支持端口、端口区间、多值' },
-  { key: 'name', label: '名称', placeholder: '支持策略名称模糊匹配' },
-  { key: 'keyword', label: '关键字', placeholder: '支持多关键字模糊匹配' },
-]);
+// ---------- 关键词联想（v2.0：仅资产 IP，无字段锁定） ----------
+const {
+  fetchSuggestions: suggestFetch,
+  selectItem: suggestSelectItem,
+  reset: suggestReset,
+} = useKeywordSuggest(normalSearchText);
+const suggestAutocompleteRef = ref<{ highlightedIndex?: number } | null>(null);
+let suggestSelectTs = 0;
 
-const normalCompareOpEnabled = computed(() => normalCompareOpEnabledForTarget(normalSearchTarget.value));
+/** 选中联想行：回填资产主IP并触发检索 */
+function onSuggestSelect(item: SuggestMatch) {
+  suggestSelectTs = Date.now();
+  suggestSelectItem(item);
+  doSearch();
+}
 
-watch(normalCompareOpEnabled, (en) => {
-  if (!en) normalCompareOp.value = '=';
-});
+/** 回车：有高亮行时由 ElAutocomplete 自行选中；否则走现有模糊检索 */
+function onSuggestEnter() {
+  if (Date.now() - suggestSelectTs < 200) return;
+  const idx = suggestAutocompleteRef.value?.highlightedIndex;
+  if (typeof idx === 'number' && idx >= 0) return;
+  doSearch();
+}
 
 function buildNormalQueryFingerprint(): string {
-  return normalSegmentValues.value.map((s) => (s ?? '').trim()).filter(Boolean).join(' ');
+  return normalSearchText.value.trim();
 }
 
 function emptyExtraFilters(): SecurityPolicyExtraFilters {
@@ -167,8 +300,7 @@ const moreSearchDialogVisible = ref(false);
 const draftExtraFilters = ref<SecurityPolicyExtraFilters>(emptyExtraFilters());
 
 const normalHasAnyInput = computed(
-  () =>
-    normalSegmentValues.value.some((s) => (s ?? '').trim()) || extraFiltersHasAny(appliedExtraFilters.value)
+  () => normalSearchText.value.trim() !== '' || extraFiltersHasAny(appliedExtraFilters.value)
 );
 
 function getScoreLevelMeta(level: SecurityPolicyScoreLevelKey | undefined) {
@@ -193,18 +325,6 @@ const anyModeOptionsForUi = computed(() => {
   ];
 });
 
-function openMoreSearchDialog() {
-  draftExtraFilters.value = {
-    ...emptyExtraFilters(),
-    ...JSON.parse(JSON.stringify(appliedExtraFilters.value)),
-    srcZones: [...(appliedExtraFilters.value.srcZones ?? [])],
-    dstZones: [...(appliedExtraFilters.value.dstZones ?? [])],
-    srcObjects: [...(appliedExtraFilters.value.srcObjects ?? [])],
-    dstObjects: [...(appliedExtraFilters.value.dstObjects ?? [])],
-    serviceObjects: [...(appliedExtraFilters.value.serviceObjects ?? [])],
-  };
-  moreSearchDialogVisible.value = true;
-}
 
 function confirmMoreSearchDialog() {
   appliedExtraFilters.value = {
@@ -308,37 +428,39 @@ function displayMultiText(arr: string[] | undefined) {
 const appliedAdvancedQueryRef = ref<string | null>(null);
 const tagFilters = ref<TagFilterItem[]>([]);
 
-/** 高级检索可匹配字段（含类型信息） */
+/** 高级检索可匹配字段（列表全字段 + 命中字段，含类型信息） */
 const ADVANCED_FIELDS: AdvancedField[] = [
-  { key: 'ip', label: 'IP', valueType: 'ip' },
-  { key: 'srcIp', label: '源IP', valueType: 'ip' },
-  { key: 'dstIp', label: '目的IP', valueType: 'ip' },
-  { key: 'port', label: '目的端口', valueType: 'port' },
-  { key: 'srcZone', label: '源区域', valueType: 'text' },
-  { key: 'dstZone', label: '目的区域', valueType: 'text' },
-  { key: 'protocol', label: '协议', valueType: 'protocol' },
-  { key: 'snatFromIp', label: '转换前源IP', valueType: 'ip' },
-  { key: 'snatToIp', label: '转换后源IP', valueType: 'ip' },
-  { key: 'dnatFromIp', label: '转换前目的IP', valueType: 'ip' },
-  { key: 'dnatToIp', label: '转换后目的IP', valueType: 'ip' },
-  { key: 'dnatFromPort', label: '转换前端口', valueType: 'port' },
-  { key: 'dnatToPort', label: '转换后端口', valueType: 'port' },
-  { key: 'priority', label: '优先级', valueType: 'number' },
-  { key: 'action', label: '动作', valueType: 'action' },
-  { key: 'optimizeType', label: '优化类型', valueType: 'text' },
-  { key: 'status', label: '状态', valueType: 'text' },
-  { key: 'scoreLevel', label: '评分等级', valueType: 'text' },
-  { key: 'policyId', label: '策略ID', valueType: 'text' },
   { key: 'policyName', label: '策略名称', valueType: 'text' },
-  { key: 'archive', label: '档案', valueType: 'text' },
-  { key: 'lines', label: '关联专线', valueType: 'text' },
-  { key: 'owner', label: '负责人', valueType: 'text' },
-  { key: 'applicant', label: '申请人', valueType: 'text' },
-  { key: 'executor', label: '执行人', valueType: 'text' },
-  { key: 'business', label: '业务', valueType: 'text' },
-  { key: 'remark', label: '备注', valueType: 'text' },
-  { key: 'comment', label: '注释', valueType: 'text' },
-  { key: 'ticket', label: '工单', valueType: 'text' },
+  { key: 'policyId', label: '策略ID', valueType: 'text' },
+  { key: 'device', label: '设备', valueType: 'text' },
+  { key: 'scoreLevel', label: '评分等级', valueType: 'text' },
+  { key: 'srcZone', label: '源区域', valueType: 'text' },
+  { key: 'srcIp', label: '源IP', valueType: 'ip' },
+  { key: 'srcObject', label: '源对象', valueType: 'text' },
+  { key: 'snatToIp', label: 'SNAT IP（转换后源IP）', valueType: 'ip' },
+  { key: 'dstZone', label: '目的区域', valueType: 'text' },
+  { key: 'dstIp', label: '目的IP', valueType: 'ip' },
+  { key: 'dstObject', label: '目的对象', valueType: 'text' },
+  { key: 'app', label: '应用', valueType: 'text' },
+  { key: 'domain', label: '域名', valueType: 'text' },
+  { key: 'dnatToIp', label: 'DNAT IP（转换后目的IP）', valueType: 'ip' },
+  { key: 'serviceObject', label: '服务对象', valueType: 'text' },
+  { key: 'port', label: '端口', valueType: 'port' },
+  { key: 'protocol', label: '协议', valueType: 'protocol' },
+  { key: 'action', label: '动作', valueType: 'action' },
+  { key: 'timeObject', label: '时间对象', valueType: 'text' },
+  { key: 'status', label: '策略状态', valueType: 'text' },
+  { key: 'priority', label: '优先级', valueType: 'number' },
+  { key: 'logEnabled', label: '启用日志', valueType: 'text' },
+  { key: 'optimizeType', label: '优化类型', valueType: 'text' },
+  { key: 'remark', label: '策略备注', valueType: 'text' },
+  { key: 'policyGroup', label: '策略组', valueType: 'text' },
+  { key: 'businessTag', label: '业务标签', valueType: 'text' },
+  { key: 'ticket', label: '工单信息', valueType: 'text' },
+  { key: 'lines', label: '专线', valueType: 'text' },
+  { key: 'assetName', label: '资产名称', valueType: 'text' },
+  { key: 'hitPolicyRate', label: '策略命中率', valueType: 'number' },
+  { key: 'hitCount', label: '策略命中次数', valueType: 'number' },
 ];
 
 // -------- 高级检索：命令式编辑器（/ 命令面板 + 状态机）--------
@@ -413,6 +535,17 @@ const advancedExpressionText = computed(() => {
   return parts.join(' ');
 });
 
+/** 结构化表达式（序列化为 JSON 传输给检索执行层，字段级过滤） */
+const advancedExprJson = computed(() =>
+  JSON.stringify(
+    advTokens.value.map((t) =>
+      t.type === 'condition'
+        ? { type: 'condition', field: t.field.key, operator: t.operator, values: t.values }
+        : { type: t.type, value: t.value },
+    ),
+  ),
+);
+
 watch(advancedExpressionText, (text) => {
   if (searchMode.value === 'advanced') searchInput.value = text;
 });
@@ -426,33 +559,6 @@ watch(
   },
   { deep: true }
 );
-
-const matchModeOptions: {
-  value: SearchParams['matchMode'];
-  label: string;
-  desc: string;
-}[] = [
-  {
-    value: 'fullInclude',
-    label: '全包含',
-    desc: '结果须覆盖全部输入条件，结果范围包含检索范围。',
-  },
-  {
-    value: 'exclude',
-    label: '全部排除',
-    desc: '结果排除所有输入条件。',
-  },
-  {
-    value: 'equal',
-    label: '精准匹配',
-    desc: '结果与输入条件完全一致。',
-  },
-  {
-    value: 'partial',
-    label: '部分匹配',
-    desc: '检索结果每一项都需要和输入条件有交叉。',
-  },
-];
 
 function escapeHtml(s: string): string {
   return s
@@ -494,6 +600,44 @@ function buildHighlightHtml(text: string, query: string): string {
 function highlightSearchHtml(text: string | number | undefined | null): string {
   return buildHighlightHtml(String(text ?? ''), highlightQuerySource.value);
 }
+
+/** 格式化命中次数显示：≤999 直接显示，>999→*.*K，>9999→*.*w，>99999→10w+ */
+function formatHitCount(count: number | undefined | null): string {
+  if (count == null) return '';
+  if (count > 99999) return '10w+';
+  if (count > 9999) return (count / 10000).toFixed(1) + 'w';
+  if (count > 999) return (count / 1000).toFixed(1) + 'K';
+  return String(count);
+}
+
+/** 格式化命中时间：月日时分（06-01 22:00） */
+function formatHitTime(time: string | undefined | null): string {
+  if (!time) return '-';
+  const t = time.replace('T', ' ');
+  const m = t.match(/^\d{4}-(\d{2})-(\d{2}) (\d{2}):(\d{2})/);
+  if (m) return `${m[1]}-${m[2]} ${m[3]}:${m[4]}`;
+  return t.slice(0, 10);
+}
+
+/** 根据命中设置阈值返回 ElTag 类型 */
+function getHitRateTagType(rate: number | undefined | null): 'danger' | 'warning' | 'success' {
+  if (rate == null) return 'warning';
+  const [low, high] = hitRateRange.value;
+  if (rate < low) return 'danger';
+  if (rate > high) return 'success';
+  return 'warning';
+}
+
+/** 根据命中设置阈值返回命中率颜色 CSS 类名（用于列表行内命中率文字着色） */
+function getHitRateClass(rate: number | undefined | null): string {
+  if (rate == null) return '';
+  const [low, high] = hitRateRange.value;
+  if (rate < low) return 'hit-rate--danger';
+  if (rate > high) return 'hit-rate--success';
+  return 'hit-rate--warning';
+}
+
+/** v4.0 已移除 getItemHitTagType/getItemHitLabel — 命中状态不再作为独立列展示，改为在六列表格中通过未命中/命中列分别展示 */
 
 function advOpenMenu() {
   advMenuOpen.value = true;
@@ -658,8 +802,12 @@ function advConfirmValue(): boolean {
     ElMessage.warning('仅支持IP格式');
     return false;
   }
-  if ((f.valueType === 'port' || f.valueType === 'number') && values.some((v) => !validatePort(v))) {
+  if (f.valueType === 'port' && values.some((v) => !validatePort(v))) {
     ElMessage.warning('仅支持端口格式');
+    return false;
+  }
+  if (f.valueType === 'number' && values.some((v) => !/^\d+$/.test(v))) {
+    ElMessage.warning('仅支持数字格式');
     return false;
   }
   if (f.valueType === 'protocol' && values.some((v) => !validateProtocol(v))) {
@@ -951,6 +1099,32 @@ const resetAdvancedBuilder = () => {
   advCurrentValues.value = [];
 };
 
+/** 从收藏的 advancedExprJson 重建 token 流 */
+function rebuildAdvTokensFromJson(json: string) {
+  resetAdvancedBuilder();
+  try {
+    const nodes = JSON.parse(json) as AdvancedExprNode[];
+    if (!Array.isArray(nodes)) return;
+    advTokens.value = nodes.map((n): AdvToken => {
+      const id = `t-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      if (n.type === 'condition') {
+        const field = ADVANCED_FIELDS.find((f) => f.key === n.field);
+        return {
+          id,
+          type: 'condition',
+          field: field ?? ({ key: n.field, label: n.field, valueType: 'text' } as AdvancedField),
+          operator: n.operator,
+          values: [...(n.values ?? [])],
+        };
+      }
+      if (n.type === 'paren') return { id, type: 'paren', value: n.value } as AdvToken;
+      return { id, type: 'connector', value: n.value } as AdvToken;
+    });
+  } catch {
+    advTokens.value = [];
+  }
+}
+
 function validateIp(v: string): boolean {
   const value = v.trim();
   if (!value) return false;
@@ -1029,20 +1203,21 @@ const searchParams = computed<SearchParams>(() => {
   const base: SearchParams = {
     anyMode: anyMode.value,
     matchMode: matchMode.value,
-    deviceIds: selectedDeviceId.value ? [selectedDeviceId.value] : [],
+    deviceIds: selectedDeviceIds.value.length > 0 ? selectedDeviceIds.value : [],
     tagFilters: tagFilters.value,
     searchMode: searchMode.value,
   };
   if (searchMode.value === 'advanced') {
     const q = appliedAdvancedQueryRef.value ?? advancedExpressionText.value;
-    return { ...base, queryText: q?.trim() || undefined };
+    return {
+      ...base,
+      queryText: q?.trim() || undefined,
+      advancedExprJson: appliedAdvancedQueryRef.value ? undefined : advancedExprJson.value,
+    };
   }
   return {
     ...base,
-    normalSearchTarget: normalSearchTarget.value,
-    normalSegmentValues: [...normalSegmentValues.value],
-    normalCompareOp:
-      normalCompareOpEnabled.value && normalCompareOp.value ? normalCompareOp.value : undefined,
+    normalSearchText: normalSearchText.value,
     normalQueryText: buildNormalQueryFingerprint() || undefined,
     extraFilters: extraFiltersHasAny(appliedExtraFilters.value)
       ? { ...appliedExtraFilters.value }
@@ -1052,9 +1227,8 @@ const searchParams = computed<SearchParams>(() => {
 
 function getSearchInputFromParams(p: Partial<SearchParams>): string {
   if (p?.searchMode === 'advanced' && p?.queryText) return p.queryText;
-  const structured = [...(p.normalSegmentValues ?? []).map((x) => (x ?? '').trim()).filter(Boolean)].join(' ').trim();
-  if (structured) return structured;
   if (p?.normalQueryText) return p.normalQueryText;
+  if (p?.normalSearchText) return p.normalSearchText;
   const arr = [p?.policyNameOrId, p?.action, p?.srcIp, p?.dstIp, p?.port].filter(Boolean);
   return arr.join(' ');
 }
@@ -1074,26 +1248,27 @@ const doSearch = (opts?: { skipEmptyCheck?: boolean }) => {
     return;
   }
 
-  // 非=比较操作符时校验IP字段仅支持单IP
-  const SINGLE_IP_RE = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
-  if (normalCompareOp.value && normalCompareOp.value !== '=' && searchMode.value === 'normal') {
-    const ipIndices = [0, 1, 2];
-    for (const idx of ipIndices) {
-      const val = (normalSegmentValues.value[idx] ?? '').trim();
-      if (!val) continue;
-      if (!SINGLE_IP_RE.test(val)) {
-        ElMessage.warning('非 "IP=" 条件下仅支持单IP输入，不支持IP段、掩码、多值');
-        return;
-      }
-    }
-  }
+  // IP校验已迁移至筛选浮窗中处理
   loading.value = true;
   currentPage.value = 1;
   setTimeout(() => {
-    const res = searchPolicies(searchParams.value);
+    const res = searchHitAnalysisPolicies(searchParams.value);
     tableData.value = res.items;
     total.value = res.total;
     tagStats.value = res.tagStats;
+    // 预计算所有行的命中率，确保列表与弹窗显示一致
+    hitAnalysisCache.clear();
+    for (const row of tableData.value) {
+      if (!row.id) continue;
+      const hitData = generateHitAnalysisData(row);
+      hitAnalysisCache.set(row.id, hitData);
+      const rates = calculateHitRates(row, hitData);
+      row.hitPolicyRate = rates.overallRate;
+      row.hitSrcRate = rates.src.rate ?? undefined;
+      row.hitDstRate = rates.dst.rate ?? undefined;
+      row.hitSvcRate = rates.port.rate ?? undefined;
+      row.hitCount = rates.totalHitCount;
+    }
     loading.value = false;
   }, 300);
 };
@@ -1104,8 +1279,8 @@ const suppressAutoSearch = ref(false);
 const resetSearch = () => {
   suppressAutoSearch.value = true;
   searchInput.value = '';
-  normalSearchTarget.value = 'fixed_quad';
-  normalSegmentValues.value = ['', '', '', '', '', ''];
+  normalSearchText.value = '';
+  suggestReset();
   normalCompareOp.value = '=';
   anyMode.value = 'exclude';
   matchMode.value = 'partial';
@@ -1139,11 +1314,6 @@ function switchSearchMode(mode: 'normal' | 'advanced') {
 function toggleSearchModeIcon() {
   switchSearchMode(searchMode.value === 'normal' ? 'advanced' : 'normal');
 }
-
-const onSearchKeydown = (e: Event) => {
-  if (searchMode.value === 'advanced') return;
-  if ((e as KeyboardEvent).key === 'Enter') doSearch();
-};
 
 // 常用检索
 const commonSearches = ref<CommonSearchItem[]>([]);
@@ -1188,7 +1358,13 @@ const removeCommon = (id: string) => {
 const applyCommon = (item: CommonSearchItem) => {
   const p = item.params;
   if (p.searchMode === 'advanced' && p.queryText) {
-    appliedAdvancedQueryRef.value = p.queryText as string;
+    if (p.advancedExprJson) {
+      appliedAdvancedQueryRef.value = null;
+      rebuildAdvTokensFromJson(p.advancedExprJson as string);
+    } else {
+      appliedAdvancedQueryRef.value = p.queryText as string;
+      resetAdvancedBuilder();
+    }
   } else {
     appliedAdvancedQueryRef.value = null;
   }
@@ -1200,9 +1376,7 @@ const applyCommon = (item: CommonSearchItem) => {
     searchMode.value = 'normal';
   }
   if (searchMode.value === 'normal') {
-    normalSearchTarget.value = 'fixed_quad';
-    const segs = p.normalSegmentValues ?? [];
-    normalSegmentValues.value = [segs[0] ?? '', segs[1] ?? '', segs[2] ?? '', segs[3] ?? '', segs[4] ?? '', segs[5] ?? ''];
+    normalSearchText.value = p.normalSearchText ?? p.normalQueryText ?? '';
     normalCompareOp.value = (p.normalCompareOp as NormalCompareOp) || '=';
     if (p.extraFilters && extraFiltersHasAny(p.extraFilters)) {
       appliedExtraFilters.value = {
@@ -1228,9 +1402,255 @@ const applyCommon = (item: CommonSearchItem) => {
   doSearch({ skipEmptyCheck: true });
 };
 
+// ---------- 筛选类别（浮窗选样式） ----------
+interface FilterCategoryOption {
+  key: string;
+  label: string;
+}
+
+interface FilterCategory {
+  key: string;
+  label: string;
+  options: FilterCategoryOption[];
+}
+
+const filterCategories: FilterCategory[] = [
+  {
+    key: 'matchMode',
+    label: '匹配模式',
+    options: [
+      { key: 'fullInclude', label: '全包含' },
+      { key: 'exclude', label: '全部排除' },
+      { key: 'equal', label: '精准匹配' },
+      { key: 'partial', label: '部分匹配' },
+    ],
+  },
+  {
+    key: 'anyMode',
+    label: 'any处理',
+    options: [
+      { key: 'include', label: '含any' },
+      { key: 'exclude', label: '不含any' },
+    ],
+  },
+  {
+    key: 'ipCompare',
+    label: 'IP比较',
+    options: [
+      { key: '=', label: 'IP=' },
+      { key: '>=', label: 'IP≥' },
+      { key: '<=', label: 'IP≤' },
+      { key: '>', label: 'IP>' },
+      { key: '<', label: 'IP<' },
+    ],
+  },
+  {
+    key: 'searchField',
+    label: '检索条件',
+    options: [
+      { key: 'ip', label: 'IP' },
+      { key: 'srcIp', label: '源IP' },
+      { key: 'dstIp', label: '目的IP' },
+      { key: 'port', label: '目的端口' },
+      { key: 'action', label: '动作' },
+      { key: 'name', label: '名称' },
+      { key: 'keyword', label: '关键字' },
+    ],
+  },
+  {
+    key: 'scoreLevel',
+    label: '评分',
+    options: [
+      { key: 'veryBad', label: '高风险' },
+      { key: 'bad', label: '中风险' },
+      { key: 'normal', label: '低风险' },
+      { key: 'excellent', label: '无风险' },
+    ],
+  },
+];
+
+/** 高级检索时隐藏部分筛选大类 */
+const visibleFilterCategories = computed(() => {
+  if (searchMode.value === 'advanced') {
+    return filterCategories.filter(
+      (cat) => cat.key !== 'matchMode' && cat.key !== 'ipCompare' && cat.key !== 'searchField'
+    );
+  }
+  return filterCategories;
+});
+
+/** 各筛选类别的选中项（每个类别内多选）- 已提交状态 */
+const filterSelections = ref<Record<string, string[]>>({
+  matchMode: [],
+  anyMode: [],
+  ipCompare: [],
+  searchField: [],
+  scoreLevel: [],
+});
+
+/** 浮窗内草稿状态 */
+const draftFilterSelections = ref<Record<string, string[]>>({
+  matchMode: [],
+  anyMode: [],
+  ipCompare: [],
+  searchField: [],
+  scoreLevel: [],
+});
+const draftTagFilters = ref<TagFilterItem[]>([]);
+
+/** 浮窗可见性控制 */
+/** 打开浮窗时初始化草稿 */
+function openFilterPopover(_categoryKey: string) {
+  draftFilterSelections.value = {
+    matchMode: [...(filterSelections.value.matchMode ?? [])],
+    anyMode: [...(filterSelections.value.anyMode ?? [])],
+    ipCompare: [...(filterSelections.value.ipCompare ?? [])],
+    searchField: [...(filterSelections.value.searchField ?? [])],
+    scoreLevel: [...(filterSelections.value.scoreLevel ?? [])],
+  };
+}
+function openStatPopover() {
+  draftTagFilters.value = tagFilters.value.map((f) => ({ ...f }));
+}
+
+/** 浮窗内切换筛选子项（仅修改草稿） */
+function draftToggleFilterOption(categoryKey: string, optionKey: string) {
+  const selections = draftFilterSelections.value[categoryKey];
+  if (!selections) return;
+  const idx = selections.indexOf(optionKey);
+  if (idx >= 0) {
+    selections.splice(idx, 1);
+  } else {
+    selections.length = 0;
+    selections.push(optionKey);
+  }
+}
+function draftToggleTagFilter(category: TagFilterItem['category'], key: string, label: string) {
+  const idx = draftTagFilters.value.findIndex((f) => f.category === category && f.key === key);
+  if (idx >= 0) {
+    draftTagFilters.value.splice(idx, 1);
+  } else {
+    draftTagFilters.value.push({ category, key, label });
+  }
+}
+
+/** 判断草稿中是否已选 */
+function isDraftFilterSelected(categoryKey: string, optionKey: string): boolean {
+  return (draftFilterSelections.value[categoryKey] ?? []).includes(optionKey);
+}
+function isDraftTagSelected(category: string, key: string): boolean {
+  return draftTagFilters.value.some((f) => f.category === category && f.key === key);
+}
+
+/** 确定：提交草稿到正式状态，关闭浮窗 */
+function confirmFilterPopover(_categoryKey: string) {
+  filterSelections.value = {
+    matchMode: [...(draftFilterSelections.value.matchMode ?? [])],
+    anyMode: [...(draftFilterSelections.value.anyMode ?? [])],
+    ipCompare: [...(draftFilterSelections.value.ipCompare ?? [])],
+    searchField: [...(draftFilterSelections.value.searchField ?? [])],
+    scoreLevel: [...(draftFilterSelections.value.scoreLevel ?? [])],
+  };
+  closeActivePopover();
+}
+function confirmStatPopover() {
+  tagFilters.value = draftTagFilters.value.map((f) => ({ ...f }));
+  closeActivePopover();
+}
+
+/** 关闭当前打开的浮窗 */
+function closeActivePopover() {
+  document.body.click();
+}
+
+/** 重置浮窗内选中 */
+function resetFilterPopover(categoryKey: string) {
+  draftFilterSelections.value[categoryKey] = [];
+}
+function resetStatPopover() {
+  draftTagFilters.value = [];
+}
+
+/** 获取筛选类别tab显示名称：有选中时显示选中项名称 */
+function getFilterTabLabel(cat: FilterCategory): string {
+  const selections = filterSelections.value[cat.key] ?? [];
+  if (selections.length === 1) {
+    const opt = cat.options.find((o) => o.key === selections[0]);
+    return opt ? opt.label : cat.label;
+  }
+  return cat.label;
+}
+
+/** 清除单个筛选类别的选中项（直接提交） */
+function clearSingleFilterCategory(categoryKey: string) {
+  if (filterSelections.value[categoryKey]) {
+    filterSelections.value[categoryKey] = [];
+  }
+  syncFilterToSearchParams();
+  doSearch({ skipEmptyCheck: true });
+}
+
+/** 统计标签已选中的子项标签文本 */
+function getStatTabSelectedLabels(tabKey: string): string {
+  return tagFilters.value
+    .filter((f) => f.category === tabKey)
+    .map((f) => f.label)
+    .join('、');
+}
+
+/** 统计标签已选中的子项数量 */
+function getStatTabSelectedCount(tabKey: string): number {
+  return tagFilters.value.filter((f) => f.category === tabKey).length;
+}
+
+function syncFilterToSearchParams() {
+  const ms = filterSelections.value.matchMode ?? [];
+  matchMode.value = ms.length === 1 ? (ms[0] as SearchParams['matchMode']) : 'partial';
+  const am = filterSelections.value.anyMode ?? [];
+  anyMode.value = am.length === 1 ? (am[0] as SearchParams['anyMode']) : 'exclude';
+  const ic = filterSelections.value.ipCompare ?? [];
+  normalCompareOp.value = ic.length === 1 ? (ic[0] as NormalCompareOp) : '=';
+}
+
+/** 判断筛选类别是否有生效选中 */
+function isFilterCategoryActive(categoryKey: string): boolean {
+  return (filterSelections.value[categoryKey]?.length ?? 0) > 0;
+}
+
+/** 获取筛选类别的提示文本 */
+function activeFilterTooltipFor(catKey: string): string {
+  const map: Record<string, string> = {
+    matchMode: FILTER_MATCH_MODE_TOOLTIP,
+    anyMode: FILTER_ANY_MODE_TOOLTIP,
+    ipCompare: FILTER_IP_COMPARE_TOOLTIP,
+    searchField: FILTER_SEARCH_FIELD_TOOLTIP,
+    scoreLevel: FILTER_SCORE_LEVEL_TOOLTIP,
+  };
+  return map[catKey] || '';
+}
+
+/** 获取统计标签的提示文本 */
+function activeStatTooltipFor(tabKey: string): string {
+  const map: Record<string, string> = {
+    lifecycle: LIFECYCLE_TOOLTIP,
+    statusAttr: STATUS_ATTR_TOOLTIP,
+    quality: QUALITY_TOOLTIP,
+    risk: RISK_TOOLTIP,
+    business: BUSINESS_TOOLTIP,
+    policyGroup: POLICY_GROUP_TOOLTIP,
+    vsys: VSYS_TOOLTIP,
+  };
+  return map[tabKey] || '';
+}
+
+/** 清除统计标签的所有选中 */
+function clearStatTabCategory(tabKey: string) {
+  tagFilters.value = tagFilters.value.filter((f) => f.category !== tabKey);
+  doSearch({ skipEmptyCheck: true });
+}
+
 // ---------- 标签统计 ----------
 const tagStats = ref(mockTagStats);
-const activeStatTab = ref<'lifecycle' | 'statusAttr' | 'quality' | 'risk' | 'business' | 'policyGroup'>('lifecycle');
 const statTabs = [
   { key: 'lifecycle' as const, label: '命中统计' },
   { key: 'statusAttr' as const, label: '状态/属性' },
@@ -1238,35 +1658,140 @@ const statTabs = [
   { key: 'risk' as const, label: '风险与合规' },
   { key: 'business' as const, label: '业务标签' },
   { key: 'policyGroup' as const, label: '策略组' },
+  { key: 'vsys' as const, label: '虚系统' },
 ];
-function refreshTagStats() {
-  doSearch({ skipEmptyCheck: true });
-}
-
 // ---------- 命中设置 ----------
 const hitSettingsVisible = ref(false);
+const hitSettingsTrigger = inject<Ref<number>>('hitSettingsTrigger', ref(0));
+watch(hitSettingsTrigger, () => {
+  hitSettingsVisible.value = true;
+});
 const hitRateRange = ref<[number, number]>([30, 70]);
 const statPeriodDays = ref(7);
-const refreshInterval = ref('1h');
-const convergeSuffix = ref('-i');
-const convergeDateFormat = ref('不显示');
-const REFRESH_OPTIONS = [
-  { label: '1分钟', value: '1m' },
-  { label: '10分钟', value: '10m' },
-  { label: '30分钟', value: '30m' },
-  { label: '1小时', value: '1h' },
-  { label: '12小时', value: '12h' },
-  { label: '24小时', value: '24h' },
+/** 更新频率：30分钟/1小时/6小时/12小时/24小时（默认每小时） */
+type UpdateFrequency = '30min' | '1h' | '6h' | '12h' | '24h';
+const updateFrequency = ref<UpdateFrequency>('1h');
+/** 更新频率选项（命中设置弹窗） */
+const updateFrequencyOptions: { value: UpdateFrequency; label: string }[] = [
+  { value: '30min', label: '每30分钟' },
+  { value: '1h', label: '每1小时' },
+  { value: '6h', label: '每6小时' },
+  { value: '12h', label: '每12小时' },
+  { value: '24h', label: '每24小时' },
 ];
-const CONVERGE_DATE_OPTIONS = [
-  { label: '不显示', value: '不显示' },
-  { label: 'ddHH', value: 'ddHH' },
-  { label: 'HHmmss', value: 'HHmmss' },
-  { label: 'ddHHmm', value: 'ddHHmm' },
-  { label: 'yyyyMMdd', value: 'yyyyMMdd' },
-  { label: 'yyyyMMddHHmm', value: 'yyyyMMddHHmm' },
-  { label: 'yyyyMMddHHmmss', value: 'yyyyMMddHHmmss' },
-];
+/** 更新频率 → 毫秒步长 */
+const UPDATE_FREQUENCY_MS: Record<UpdateFrequency, number> = {
+  '30min': 30 * 60 * 1000,
+  '1h': 60 * 60 * 1000,
+  '6h': 6 * 60 * 60 * 1000,
+  '12h': 12 * 60 * 60 * 1000,
+  '24h': 24 * 60 * 60 * 1000,
+};
+/** 收敛策略后缀（v2.0 写死为 -i，命中设置弹窗不再提供配置） */
+const CONVERGE_SUFFIX = '-i';
+/** 命中信息列表头：拼接命中统计周期（如默认 7 → 7日命中信息） */
+const hitInfoColumnLabel = computed(() => `${statPeriodDays.value}日命中信息`);
+
+// ---------- 命中数据管理 ----------
+/** 目标设备集合：单选=该设备，多选=所选设备，未选=全部设备（null） */
+function targetDeviceIds(): Set<string> | null {
+  return selectedDeviceIds.value.length > 0 ? new Set(selectedDeviceIds.value) : null;
+}
+
+/** 清空命中数据：清空选中设备访问数据，命中信息及历史全部清空，列表显示「无命中」 */
+function onClearHitData() {
+  ElMessageBox.confirm(
+    '清空选中设备访问数据后命中信息及命中历史都会被清空，不可恢复，确定继续？',
+    '清空命中数据',
+    {
+      type: 'warning',
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      confirmButtonClass: 'el-button--danger',
+      customClass: 'warn-confirm-dialog',
+      closeOnClickModal: false,
+    },
+  )
+    .then(() => {
+      const targetIds = targetDeviceIds();
+      for (const row of tableData.value) {
+        if (targetIds && !targetIds.has(row.deviceId)) continue;
+        row.hitPolicyRate = undefined;
+        row.hitCount = 0;
+        row.hitSrcRate = undefined;
+        row.hitDstRate = undefined;
+        row.hitSvcRate = undefined;
+        row.hitFirstTime = undefined;
+        row.hitLastTime = '';
+      }
+      ElMessage.success('命中数据已清空');
+    })
+    .catch(() => {});
+}
+
+/** 重置命中次数：清零设备策略命中信息及历史，列表显示「无命中」 */
+function onResetHitCount() {
+  ElMessageBox.confirm(
+    '重置后选中设备策略命中次数清零，确定重置？',
+    '重置命中次数',
+    {
+      type: 'warning',
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      confirmButtonClass: 'el-button--danger',
+      customClass: 'warn-confirm-dialog',
+      closeOnClickModal: false,
+    },
+  )
+    .then(() => {
+      const targetIds = targetDeviceIds();
+      for (const row of tableData.value) {
+        if (targetIds && !targetIds.has(row.deviceId)) continue;
+        row.hitPolicyRate = undefined;
+        row.hitCount = 0;
+        row.hitSrcRate = undefined;
+        row.hitDstRate = undefined;
+        row.hitSvcRate = undefined;
+        row.hitFirstTime = undefined;
+        row.hitLastTime = '';
+      }
+      ElMessage.success('命中次数已重置');
+    })
+    .catch(() => {});
+}
+
+/** 更新命中率：重新计算选中设备各策略统计周期内命中率 */
+function onUpdateHitRate() {
+  ElMessageBox.confirm(
+    '将重新计算选中设备命中率，确定继续？',
+    '更新命中率',
+    {
+      type: 'warning',
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      customClass: 'warn-confirm-dialog',
+      closeOnClickModal: false,
+    },
+  )
+    .then(() => {
+      const targetIds = targetDeviceIds();
+      let updated = 0;
+      for (const row of tableData.value) {
+        if (targetIds && !targetIds.has(row.deviceId)) continue;
+        const hitData = generateHitAnalysisData(row);
+        hitAnalysisCache.set(row.id, hitData);
+        const rates = calculateHitRates(row, hitData);
+        row.hitPolicyRate = rates.overallRate;
+        row.hitCount = rates.totalHitCount;
+        row.hitSrcRate = rates.src.rate ?? undefined;
+        row.hitDstRate = rates.dst.rate ?? undefined;
+        row.hitSvcRate = rates.port.rate ?? undefined;
+        updated += 1;
+      }
+      ElMessage.success(`命中率已重新计算（${updated} 条策略）`);
+    })
+    .catch(() => {});
+}
 
 // 标签过滤 - 大类开关（未勾选则整类不展示，子项勾选无效）；子项在勾选大类后生效
 const tagSettingVisible = ref(false);
@@ -1288,7 +1813,7 @@ const STATUS_ATTR_LABELS: Record<string, string> = {
   snatPolicy: 'SNAT策略',
   dnatPolicy: 'DNAT策略',
 };
-const qualityVisibleKeys = ref<string[]>(Object.keys(mockTagStats.quality));
+const qualityVisibleKeys = ref<string[]>(['redundantEffective', 'redundantIneffective', 'conflict', 'hidden', 'duplicate', 'emptyZone', 'emptyObject', 'mergeable', 'noRoute'].filter((k) => k in mockTagStats.quality));
 const riskVisibleKeys = ref<string[]>(Object.keys(mockTagStats.risk ?? {}));
 const businessVisibleKeys = ref<string[]>(Object.keys(mockTagStats.business).slice(0, 10));
 
@@ -1303,15 +1828,15 @@ const LIFECYCLE_LABELS: Record<string, string> = {
   highHit: '高命中',
 };
 const QUALITY_LABELS: Record<string, string> = {
-  redundant: '冗余策略',
+  redundantEffective: '冗余有效',
+  redundantIneffective: '冗余无效',
   conflict: '冲突策略',
   hidden: '隐藏拒绝',
-  duplicate: '重复策略',
+  duplicate: '重复',
   emptyZone: '空区域',
   emptyObject: '空对象',
-  mergeable: '可合并策略',
+  mergeable: '可合并',
   noRoute: '无路由',
-  lowScore: '评分高风险',
 };
 const RISK_LABELS: Record<string, string> = {
   matrixViolation: '矩阵访问违规',
@@ -1322,19 +1847,24 @@ const RISK_LABELS: Record<string, string> = {
   remarkEmpty: '备注为空',
 };
 const OPTIMIZE_LABELS: Record<string, string> = {
-  ...Object.fromEntries(Object.entries(RISK_LABELS).map(([k, v]) => [k, v])),
-  redundant: '冗余策略',
-  conflict: '冲突策略',
+  matrixViolation: '矩阵访问违规',
+  highRiskPort: '高危端口违规',
+  containsAny: '含any',
+  broadPolicy: '宽泛',
+  logDisabled: '日志未启用',
+  remarkEmpty: '备注为空',
+  redundant: '冗余',
+  conflict: '冲突',
   hidden: '隐藏拒绝',
-  duplicate: '重复策略',
+  duplicate: '重复',
   emptyZone: '空区域',
   emptyObject: '空对象',
-  mergeable: '可合并策略',
+  mergeable: '可合并',
   lowHit: '低命中',
   noRoute: '无路由',
   lowScore: '评分高风险',
   invalid: '无效',
-  zombie: '僵尸策略',
+  zombie: '僵尸',
 };
 
 const LIFECYCLE_TOOLTIP =
@@ -1342,12 +1872,28 @@ const LIFECYCLE_TOOLTIP =
 const STATUS_ATTR_TOOLTIP =
   '已过期：引用时间对象已过有效期\n已停用：策略状态为已停用\n5天内到期：还有5天即将过期的策略\n30天内到期：还有30天即将过期的策略\n档案缺失：档案信息为空的策略\nSNAT策略：做了源地址转换的策略\nDNAT策略：做了目的地址转换或目的端口转换的策略';
 const QUALITY_TOOLTIP =
-  '重复策略：源域、目的域、源IP、目的IP、服务、动作完全相同的策略\n冗余策略：区域和动作完全相同，且A的条件集合完全包含B，B冗余\n隐藏策略：区域相同、动作相反、且A的条件集合完全包含B，B隐藏\n冲突策略：区域相同、动作相反、条件有交集但不包含\n空对象策略：策略引用的地址/服务/时间组内容为空\n空区域：源区域或目的区域为空的策略\n可合并策略：源/目的区域相同且源IP、目的IP、服务中仅1项不同，其它2项完全相同\n低命中：命中统计周期内命中率低于低等级阈值\n无路由：策略目的IP不在设备接口路由表的目标网络范围内\n评分高风险：最终等级回显为高风险的策略';
+  '冗余有效：区域和动作完全相同，且A的条件集合完全包含B，B冗余\n冗余无效：被上位策略覆盖，建议清理\n隐藏拒绝：区域相同、动作相反、且A的条件集合完全包含B，B隐藏\n冲突策略：区域相同、动作相反、条件有交集但不包含\n重复：源域、目的域、源IP、目的IP、服务、动作完全相同的策略\n空对象：策略引用的地址/服务/时间组内容为空\n空区域：源区域或目的区域为空的策略\n可合并：源/目的区域相同且源IP、目的IP、服务中仅1项不同，其它2项完全相同\n无路由：策略目的IP不在设备接口路由表的目标网络范围内';
 const RISK_TOOLTIP = '矩阵访问违规：不符合合规矩阵访问规则的策略\n高危端口：含高危端口的策略\n含any：策略源/目的/服务任意包含any\n宽泛：IP数量或端口数量超过合理阈值的策略\n日志未启用：未启用日志的策略\n备注为空：无备注信息的策略';
 const BUSINESS_TOOLTIP = '用户自定义标签';
 
-const BUSINESS_MAX_VISIBLE = 6;
-const POLICY_GROUP_MAX_VISIBLE = 6;
+// 筛选类别提示
+const FILTER_MATCH_MODE_TOOLTIP =
+  '全包含：结果须覆盖全部输入条件，结果范围包含检索范围\n' +
+  '全部排除：结果排除所有输入条件\n' +
+  '精准匹配：结果与输入条件完全一致\n' +
+  '部分匹配：检索结果每一项都需要和输入条件有交叉';
+const FILTER_ANY_MODE_TOOLTIP =
+  '不含any：匹配时不将策略中的"any"视为通配，仅精确匹配\n' +
+  '含any：匹配时将策略中的"any"视为通配，any可匹配任意输入值';
+const FILTER_IP_COMPARE_TOOLTIP =
+  'IP=：匹配完全相同的IP地址\n' +
+  'IP≥：匹配大于或等于该值的IP\n' +
+  'IP≤：匹配小于或等于该值的IP\n' +
+  'IP>：匹配大于该值的IP\n' +
+  'IP<：匹配小于该值的IP\n' +
+  '注意：非=条件下仅支持单IP输入，不支持IP段、掩码、多值';
+const FILTER_SEARCH_FIELD_TOOLTIP = '按检索字段过滤策略，选中后仅筛选包含该字段的策略';
+const FILTER_SCORE_LEVEL_TOOLTIP = '按综合评分等级筛选策略';
 
 /** 策略组标签：从 PolicyRow.policyGroupTitle 提取去重 */
 const policyGroupEntries = computed(() => {
@@ -1360,20 +1906,23 @@ const policyGroupEntries = computed(() => {
   }
   return Object.entries(counts).map(([label, count]) => ({ label, count }));
 });
-const policyGroupMoreVisible = ref(false);
 
 const POLICY_GROUP_TOOLTIP = '从配置获取的策略组标签信息';
-const activeStatTooltip = computed(() => {
-  const map: Record<string, string> = {
-    lifecycle: LIFECYCLE_TOOLTIP,
-    statusAttr: STATUS_ATTR_TOOLTIP,
-    quality: QUALITY_TOOLTIP,
-    risk: RISK_TOOLTIP,
-    business: BUSINESS_TOOLTIP,
-    policyGroup: POLICY_GROUP_TOOLTIP,
-  };
-  return map[activeStatTab.value] || '';
+// Note: activeStatTooltipFor() is used instead
+
+/** 虚系统标签：从 PolicyRow.vsys 提取去重 */
+const vsysEntries = computed(() => {
+  const counts: Record<string, number> = {};
+  for (const p of tableData.value) {
+    const v = p.vsys?.trim();
+    if (v) {
+      counts[v] = (counts[v] || 0) + 1;
+    }
+  }
+  return Object.entries(counts).map(([label, count]) => ({ label, count }));
 });
+
+const VSYS_TOOLTIP = '从配置获取的虚系统标签信息';
 
 const visibleLifecycleEntries = computed(() =>
   LIFECYCLE_KEYS
@@ -1387,7 +1936,7 @@ const visibleStatusAttrEntries = computed(() =>
 );
 const visibleQualityEntries = computed(() =>
   Object.entries(tagStats.value.quality)
-    .filter(([k]) => qualityVisibleKeys.value.includes(k))
+    .filter(([k]) => qualityVisibleKeys.value.includes(k) && k !== 'lowScore')
     .map(([k, v]) => ({ key: k, label: QUALITY_LABELS[k] ?? k, count: v }))
 );
 const visibleRiskEntries = computed(() =>
@@ -1395,62 +1944,27 @@ const visibleRiskEntries = computed(() =>
     .filter(([k]) => riskVisibleKeys.value.includes(k))
     .map(([k, v]) => ({ key: k, label: RISK_LABELS[k] ?? k, count: v }))
 );
+const riskFlatEntries = computed(() => {
+  const result: Array<{ key: string; label: string }> = [];
+  for (const entry of visibleRiskEntries.value) {
+    if (entry.key === 'containsAny') {
+      result.push(
+        { key: 'containsAny_single', label: '单项any' },
+        { key: 'containsAny_double', label: '双项any' },
+        { key: 'containsAny_triple', label: '三项any' },
+      );
+    } else {
+      result.push({ key: entry.key, label: entry.label });
+    }
+  }
+  return result;
+});
 const visibleBusinessEntries = computed(() =>
   Object.entries(tagStats.value.business)
     .filter(([k]) => businessVisibleKeys.value.includes(k))
     .map(([k, v]) => ({ key: k, label: k, count: v }))
 );
-const businessMoreVisible = ref(false);
-const addBusinessVisible = ref(false);
-const addBusinessName = ref('');
-const editBusinessVisible = ref(false);
-const editBusinessName = ref('');
-const editBusinessOriginal = ref('');
-
-function openAddBusiness() {
-  addBusinessName.value = '';
-  addBusinessVisible.value = true;
-}
-function saveAddBusiness() {
-  const name = addBusinessName.value.trim();
-  if (!name) return;
-  if (!(name in tagStats.value.business)) tagStats.value.business[name] = 0;
-  if (!businessVisibleKeys.value.includes(name) && businessVisibleKeys.value.length < 10) {
-    businessVisibleKeys.value = [...businessVisibleKeys.value, name];
-  }
-  addBusinessVisible.value = false;
-}
-function openEditBusiness(name: string) {
-  editBusinessOriginal.value = name;
-  editBusinessName.value = name;
-  editBusinessVisible.value = true;
-}
-function saveEditBusiness() {
-  const from = editBusinessOriginal.value;
-  const to = editBusinessName.value.trim();
-  if (!from || !to) return;
-  if (from === to) {
-    editBusinessVisible.value = false;
-    return;
-  }
-  const count = tagStats.value.business[from] ?? 0;
-  delete tagStats.value.business[from];
-  tagStats.value.business[to] = count;
-  businessVisibleKeys.value = businessVisibleKeys.value.map((k) => (k === from ? to : k));
-  // 已选过滤项也同步 label
-  tagFilters.value = tagFilters.value.map((f) => (f.category === 'business' && f.label === from ? { ...f, label: to, key: to } : f));
-  editBusinessVisible.value = false;
-}
-const toggleTagFilter = (category: 'lifecycle' | 'statusAttr' | 'quality' | 'risk' | 'business' | 'policyGroup', key: string, _label: string) => {
-  const item: TagFilterItem = { category, key, label: _label || key };
-  const idx = tagFilters.value.findIndex((f) => f.category === category && f.key === key);
-  if (idx >= 0) tagFilters.value = tagFilters.value.filter((_, i) => i !== idx);
-  else tagFilters.value = [...tagFilters.value, item];
-  doSearch({ skipEmptyCheck: true });
-};
-
-const isTagSelected = (category: string, key: string) =>
-  tagFilters.value.some((f) => f.category === category && f.key === key);
+// toggleTagFilter/isTagSelected moved to draft-based popover pattern (draftToggleTagFilter/isDraftTagFilter)
 
 // ---------- 列表与分页 ----------
 const loading = ref(false);
@@ -1541,6 +2055,27 @@ function createEmptyRow(): PolicyRow {
   };
 }
 
+/** 命中分析排序字段：数值/时间类字段平铺展示 */
+const HIT_ANALYSIS_SORT_FIELDS = [
+  { key: 'hitPolicyRate', label: '策略命中率', type: 'number' as const },
+  { key: 'hitCount', label: '命中次数', type: 'number' as const },
+  { key: 'hitSrcRate', label: '源命中率', type: 'number' as const },
+  { key: 'hitDstRate', label: '目的命中率', type: 'number' as const },
+  { key: 'hitSvcRate', label: '服务命中率', type: 'number' as const },
+  { key: 'hitFirstTime', label: '首次发现时间', type: 'time' as const },
+  { key: 'hitLastTime', label: '最后发现时间', type: 'time' as const },
+  { key: 'score', label: '策略评分', type: 'number' as const },
+  { key: 'priority', label: '优先级', type: 'number' as const },
+];
+
+const sortSettings = reactive(
+  useTableSortSettings({
+    storageKey: 'hitAnalysis.sortSettings',
+    columnDefs: () => columnDefs.value,
+    extraSortFields: HIT_ANALYSIS_SORT_FIELDS,
+  }),
+);
+
 const tableDataForPagination = computed(() => {
   let base = tableData.value.filter((r) => r.id);
   const kw = listKeywordFilter.value.trim();
@@ -1558,16 +2093,13 @@ watch(displayTotal, (t) => {
 });
 
 const paginatedTableData = computed(() => {
+  const sorted = sortSettings.sortData(tableDataForPagination.value);
   const start = (currentPage.value - 1) * pageSize.value;
-  const slice = tableDataForPagination.value.slice(start, start + pageSize.value);
+  const slice = sorted.slice(start, start + pageSize.value);
   if (slice.length >= pageSize.value) return slice;
   const padCount = pageSize.value - slice.length;
   return [...slice, ...Array.from({ length: padCount }, () => createEmptyRow())];
 });
-
-function indexMethod(index: number) {
-  return (currentPage.value - 1) * pageSize.value + index + 1;
-}
 
 function onPageChange(page: number) {
   currentPage.value = page;
@@ -1577,21 +2109,260 @@ function onSizeChange(size: number) {
   currentPage.value = 1;
 }
 
-// 操作列：详情、命中分析
-const OPERATIONS = [
-  { key: 'detail', label: '详情', handler: (row?: PolicyRow) => { if (row?.id) { rowDetailData.value = row; rowDetailVisible.value = true; } } },
-  { key: 'hitAnalysis', label: '命中分析', handler: (row?: PolicyRow) => { if (row?.id) { hitAnalysisRowData.value = row; hitAnalysisVisible.value = true; } } },
-  { key: 'converge', label: '收敛', handler: (row?: PolicyRow) => { if (row?.id) { convergeRowData.value = row; convergeVisible.value = true; } } },
-];
-const visibleOps = computed(() => OPERATIONS);
-
 // 策略明细弹窗
 const rowDetailVisible = ref(false);
 const rowDetailData = ref<PolicyRow | null>(null);
 const hitAnalysisVisible = ref(false);
 const hitAnalysisRowData = ref<PolicyRow | null>(null);
-const convergeVisible = ref(false);
-const convergeRowData = ref<PolicyRow | null>(null);
+
+// ====== 命中分析内收敛弹窗状态 ======
+type ConvergeTabType = 'policy' | 'srcIp' | 'dstIp' | 'dstPort';
+const hitConvergeVisible = ref(false);
+/** 当前触发收敛的命中分析行 */
+const hitConvergeRowData = ref<PolicyRow | null>(null);
+/** 收敛配置 */
+const convergeTimeRange = ref<'today' | '7d' | '1m' | '3m' | '6m' | '1y' | 'custom'>('1m');
+const convergeCustomRange = ref<[string, string] | null>(null);
+const convergeMode = ref<'addHit' | 'delUnhit'>('addHit');
+const convergeMask = ref(32);
+const convergeIpRange = ref('');
+const convergeAnalyzed = ref(false);
+/** 策略收敛勾选项 */
+const convergeSrcFormat = ref<'ip' | 'mask' | 'none'>('mask');
+const convergeDstFormat = ref<'ip' | 'mask' | 'none'>('mask');
+const convergePortChecked = ref(true);
+/** 当前选中的收敛模块（决定右侧命令内容） */
+const activeConvergeTab = ref<ConvergeTabType>('policy');
+/** 收敛命令文本 */
+const convergeCommand = ref('');
+/** 收敛策略名称（默认 原始策略名称_i，可编辑） */
+const convergePolicyName = ref('');
+const isDispatching = ref(false);
+/** 收敛分析结果数据 */
+const convergeData = ref<{
+  policyHitRate: number | null; policyHitCount: number;
+  srcHitRate: number | null; srcHitCount: number;
+  dstHitRate: number | null; dstHitCount: number;
+  dstPortHitRate: number | null; dstPortHitCount: number;
+  beforeSrcIp: string; beforeDstIp: string; beforeDstPort: string;
+  convergedPolicy: string; convergedSrcIp: string;
+  convergedDstIp: string; convergedDstPort: string;
+  grandTotal: number;
+  convergeSuggestion: string;
+  /** 逐对象收敛分析 */
+  srcDimension: ConvergeDimensionData | null;
+  dstDimension: ConvergeDimensionData | null;
+  portDimension: ConvergeDimensionData | null;
+} | null>(null);
+
+/** 收敛后对象名称（可编辑） */
+const convergeSrcObjectName = ref('');
+const convergeDstObjectName = ref('');
+const convergePortObjectName = ref('');
+
+/** 收敛引用对象（可编辑多选） */
+const convergeSrcRefObjects = ref<string[]>([]);
+const convergeDstRefObjects = ref<string[]>([]);
+const convergePortRefObjects = ref<string[]>([]);
+
+/** 引用对象可选项列表 */
+const convergeSrcAvailableObjects = ref<string[]>([]);
+const convergeDstAvailableObjects = ref<string[]>([]);
+const convergePortAvailableObjects = ref<string[]>([]);
+
+/** 新增收敛对象地址（可编辑） */
+const convergeSrcNewAddr = ref('');
+const convergeDstNewAddr = ref('');
+const convergePortNewAddr = ref('');
+
+// ====== 逐行收敛数据（v4.0 六列表格） ======
+/** 源IP维度逐行收敛数据 */
+const convergeSrcRows = ref<ConvergeRowData[]>([]);
+/** 目的IP维度逐行收敛数据 */
+const convergeDstRows = ref<ConvergeRowData[]>([]);
+/** 目的端口维度逐行收敛数据 */
+const convergePortRows = ref<ConvergeRowData[]>([]);
+
+/** 对象引用检查警示弹窗 */
+const convergeWarnVisible = ref(false);
+const convergeWarnMessage = ref('');
+const convergeWarnPendingAction = ref<{ row: ConvergeRowData; dim: 'src' | 'dst' | 'port'; newAction: ConvergeActionType } | null>(null);
+
+/** 编辑弹窗（新增对象名称/收敛后IP） */
+const convergeEditVisible = ref(false);
+const convergeEditRow = ref<ConvergeRowData | null>(null);
+const convergeEditField = ref<'name' | 'value'>('name');
+const convergeEditDim = ref<'src' | 'dst' | 'port'>('src');
+const convergeEditTempValue = ref('');
+const convergeEditError = ref('');
+
+function openConvergeEdit(row: ConvergeRowData, field: 'name' | 'value', dim: 'src' | 'dst' | 'port') {
+  convergeEditRow.value = row;
+  convergeEditField.value = field;
+  convergeEditDim.value = dim;
+  convergeEditTempValue.value = field === 'name' ? row.newObjectName : row.convergedValue;
+  convergeEditError.value = '';
+  convergeEditVisible.value = true;
+}
+
+function confirmConvergeEdit() {
+  if (!convergeEditRow.value) return;
+  if (convergeEditField.value === 'name') {
+    convergeEditRow.value.newObjectName = convergeEditTempValue.value;
+    convergeEditVisible.value = false;
+    generateConvergeCommand();
+    return;
+  }
+  // 收敛后值校验：按逗号拆分逐项校验，每一项必须属于该行原始信息（未命中 + 命中的全部元素）
+  const rawSet = new Set([...convergeEditRow.value.hitValues, ...convergeEditRow.value.unhitValues]);
+  const parts = convergeEditTempValue.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+  const invalid = parts.find((p) => !rawSet.has(p));
+  if (invalid !== undefined) {
+    convergeEditError.value = convergeEditDim.value === 'port' ? '端口需在原始信息里' : 'IP需在原始信息里';
+    return;
+  }
+  convergeEditRow.value.convergedValue = convergeEditTempValue.value;
+  convergeEditVisible.value = false;
+  convergeEditError.value = '';
+  generateConvergeCommand();
+}
+
+function cancelConvergeEdit() {
+  convergeEditVisible.value = false;
+  convergeEditError.value = '';
+}
+
+/**
+ * 收敛类型切换处理：联动更新新增对象名称和收敛后IP
+ */
+function onConvergeActionChange(
+  row: ConvergeRowData,
+  newAction: ConvergeActionType,
+  dim: 'src' | 'dst' | 'port',
+) {
+  // 对象"去掉未命中"操作需检查引用
+  if (newAction === 'trimObjectUnhit' && row.isObject) {
+    const refs = checkObjectReferencedByOtherPolicies(
+      row.originalValue,
+      hitConvergeRowData.value?.id ?? '',
+    );
+    if (refs.length > 0) {
+      convergeWarnMessage.value = `对象「${row.originalValue}」被以下策略引用：${refs.join('、')}，此操作风险极高，需谨慎操作，建议更改收敛类型！`;
+      convergeWarnPendingAction.value = { row, dim, newAction };
+      convergeWarnVisible.value = true;
+      return;
+    }
+  }
+
+  // "删除未命中"模式下，删除对象内IP需检查引用
+  if (convergeMode.value === 'delUnhit' && newAction === 'trimObjectUnhit' && row.isObject) {
+    const refs = checkObjectReferencedByOtherPolicies(
+      row.originalValue,
+      hitConvergeRowData.value?.id ?? '',
+    );
+    if (refs.length > 0) {
+      convergeWarnMessage.value = `确定删除对象「${row.originalValue}」里未命中IP/端口？对象同时被以下策略引用：${refs.join('、')}，此操作风险极高，需谨慎操作！`;
+      convergeWarnPendingAction.value = { row, dim, newAction };
+      convergeWarnVisible.value = true;
+      return;
+    }
+  }
+
+  // "删除未命中"模式下，删除整个对象需判断是否被引用
+  if (convergeMode.value === 'delUnhit' && newAction === 'removeObject' && row.isObject) {
+    const refs = checkObjectReferencedByOtherPolicies(
+      row.originalValue,
+      hitConvergeRowData.value?.id ?? '',
+    );
+    if (refs.length > 0) {
+      ElMessage.warning(`对象「${row.originalValue}」被其他策略引用，不支持该对象删除，建议更换收敛方式`);
+      return;
+    }
+  }
+
+  applyConvergeAction(row, newAction, dim);
+}
+
+/** 实际执行收敛操作切换 */
+function applyConvergeAction(
+  row: ConvergeRowData,
+  newAction: ConvergeActionType,
+  _dim: 'src' | 'dst' | 'port',
+) {
+  row.convergeAction = newAction;
+  const objName = computeObjectName(newAction, row.isObject, row.originalValue, row.hitValues, CONVERGE_SUFFIX);
+  const convVal = computeConvergedValue(newAction, row.isObject, row.originalValue, row.hitValues);
+
+  row.newObjectName = objName.name;
+  row.objectNameEditable = objName.editable;
+  row.convergedValue = convVal.value;
+  row.convergedValueEditable = convVal.editable;
+
+  // 触发命令更新
+  generateConvergeCommand();
+}
+
+/** 警示弹窗：继续下发 */
+function onConvergeWarnContinue() {
+  if (convergeWarnPendingAction.value) {
+    const { row, dim, newAction } = convergeWarnPendingAction.value;
+    applyConvergeAction(row, newAction, dim);
+  }
+  convergeWarnVisible.value = false;
+  convergeWarnPendingAction.value = null;
+}
+
+/** 警示弹窗：取消下发 */
+function onConvergeWarnCancel() {
+  convergeWarnVisible.value = false;
+  convergeWarnPendingAction.value = null;
+}
+
+/** 获取收敛操作标签（根据维度选择合适的标签映射） */
+function getConvergeActionLabel(action: ConvergeActionType, isPort: boolean): string {
+  if (isPort) {
+    return CONVERGE_PORT_ACTION_LABELS[action] || action;
+  }
+  return CONVERGE_ACTION_LABELS[action] || action;
+}
+
+/** 引用对象选择弹窗 */
+/** 监听收敛格式切换，重新格式化新增收敛对象地址 */
+watch(convergeSrcFormat, (fmt) => {
+  if (!convergeData.value?.srcDimension) return;
+  const dim = convergeData.value.srcDimension;
+  const ips = dim.newObjectAddressIps;
+  if (ips.length === 0) { convergeSrcNewAddr.value = '—'; return; }
+  if (fmt === 'mask') {
+    convergeSrcNewAddr.value = compactIpMask(ips);
+  } else {
+    convergeSrcNewAddr.value = ips.join(',');
+  }
+});
+watch(convergeDstFormat, (fmt) => {
+  if (!convergeData.value?.dstDimension) return;
+  const dim = convergeData.value.dstDimension;
+  const ips = dim.newObjectAddressIps;
+  if (ips.length === 0) { convergeDstNewAddr.value = '—'; return; }
+  if (fmt === 'mask') {
+    convergeDstNewAddr.value = compactIpMask(ips);
+  } else {
+    convergeDstNewAddr.value = ips.join(',');
+  }
+});
+// 端口收敛开关切换时重新分析（从不收敛切到收敛端口需要重建端口维度数据）
+watch(convergePortChecked, (checked) => {
+  if (checked && convergeAnalyzed.value) {
+    onConvergeAnalyze();
+  }
+});
+/** 切换时间范围自动重新分析 */
+watch(convergeTimeRange, () => {
+  if (convergeAnalyzed.value) {
+    onConvergeAnalyze();
+  }
+});
+
 const optimizeVisible = ref(false);
 const configCompareVisible = ref(false);
 const configCompareRows = ref<PolicyRow[]>([]);
@@ -1602,65 +2373,213 @@ const configImportDeviceIds = ref<string[]>([]);
 const configImportFiles = ref<File[]>([]);
 const scoreReportVisible = ref(false);
 const scoreReportRow = ref<PolicyRow | null>(null);
+const pageDocVisible = ref(false);
+const pageDocContent = ref('');
+const pageDocLoading = ref(false);
 
-// 策略明细弹窗
-const detailMaximized = ref(false);
-const TAG_COLORS = ['#67c23a', '#409eff', '#e6a23c', '#f56c6c', '#909399'];
-// 策略明细弹窗用虚拟数据
-const detailServiceList = [
-  { serviceName: '', dstPort: '', protocol: 'ip', srcPort: '', dstIp: '', icmpType: '', icmpCode: '', protocolNo: '' },
-  { serviceName: 'https', dstPort: '443', protocol: 'TCP', srcPort: '2309', dstIp: '192.168.10.15', icmpType: '', icmpCode: '', protocolNo: '' },
-  { serviceName: 'http', dstPort: '80', protocol: 'TCP', srcPort: '-', dstIp: '192.168.10.15', icmpType: '', icmpCode: '', protocolNo: '' },
+/** 页面说明文档路径（与 docs/spec/mapping.json 中 prototypeDocPath 一致） */
+const PAGE_DOC_URL = '/docs/pages/policy-analysis/hit-analysis.md';
+/** PRD 文档路径 */
+const PRD_DOC_URL = '/docs/pages/policy-analysis/hit-analysis-prd.md';
+/** 研发任务清单文档路径 */
+const DEV_TASKS_DOC_URL = '/docs/pages/policy-analysis/hit-analysis-dev-tasks.md';
+
+/** 当前激活的文档标签：page-doc | prd | dev-tasks */
+const activeDocTab = ref<'page-doc' | 'prd' | 'dev-tasks'>('page-doc');
+
+/** 页面使用的公共组件清单（从 requirements.md 首段 blockquote 解析，与顶部按钮联动） */
+const PAGE_PUBLIC_COMPONENTS = [
+  { key: 'device-tree-single', name: '设备树.单选', docUrl: '/docs/components/device-tree-single.md' },
+  { key: 'table-column-setting-popover', name: '列设置', docUrl: '/docs/components/table-column-setting-popover.md' },
 ];
-const detailRefObjects: { type: string; name: string; members: string; excluded: string; effective: string; secPolicy: string; natPolicy: string; source: string }[] = [
-  { type: '地址', name: 'Office', members: '192.168.0.2-192.168.0.9', excluded: '192.168.0.7', effective: '192.168.0.2-192.168.0.6,192.168.0.8-192.168.0.9', secPolicy: 'block01,block02', natPolicy: 'snatrul_02,snatrul_19', source: 'object-group ip address Office\n  network 192.168.0.2 255.255.255.248' },
-];
-const detailAccessList: { srcIp: string; natSrcIp: string; dstIp: string; transformDest: string; dstPort: string; protocol: string; firstTime: string; lastTime: string; count: number; firstLink: string }[] = [
-  { srcIp: '192.168.1.5', natSrcIp: '110.1.1.1', dstIp: '10.0.0.5', transformDest: '172.168.8.12:80', dstPort: '80', protocol: 'TCP', firstTime: '2026-03-06 11:10', lastTime: '2026-03-07 12:10', count: 22, firstLink: '专线001' },
-  { srcIp: '192.168.1.6', natSrcIp: '-', dstIp: '10.0.0.6', transformDest: '10.0.0.6', dstPort: '443', protocol: 'TCP', firstTime: '2026-03-05 09:00', lastTime: '2026-03-07 14:30', count: 15, firstLink: '专线002' },
-];
-const detailHitInfo = [
-  { label: '策略', percentage: 85, count: 22 },
-  { label: '服务', percentage: 70, count: 18 },
-  { label: '端口', percentage: 60, count: 15 },
-  { label: '源IP', percentage: 45, count: 12 },
-  { label: '目的IP', percentage: 55, count: 14 },
-];
+
+/** 公共组件说明子弹窗 */
+const componentDocVisible = ref(false);
+const componentDocContent = ref('');
+const componentDocLoading = ref(false);
+const componentDocTitle = ref('');
+
+async function loadPageDoc() {
+  pageDocLoading.value = true;
+  pageDocContent.value = '';
+  try {
+    const res = await fetch(`${PAGE_DOC_URL}?ts=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+    });
+    pageDocContent.value = res.ok ? await res.text() : '';
+  } catch {
+    pageDocContent.value = '';
+  } finally {
+    pageDocLoading.value = false;
+  }
+}
+
+async function loadDevTasksDoc() {
+  pageDocLoading.value = true;
+  pageDocContent.value = '';
+  try {
+    const res = await fetch(`${DEV_TASKS_DOC_URL}?ts=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+    });
+    pageDocContent.value = res.ok ? await res.text() : '';
+  } catch {
+    pageDocContent.value = '';
+  } finally {
+    pageDocLoading.value = false;
+  }
+}
+
+async function loadPrdDoc() {
+  pageDocLoading.value = true;
+  pageDocContent.value = '';
+  try {
+    const res = await fetch(`${PRD_DOC_URL}?ts=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+    });
+    pageDocContent.value = res.ok ? await res.text() : '';
+  } catch {
+    pageDocContent.value = '';
+  } finally {
+    pageDocLoading.value = false;
+  }
+}
+
+function switchDocTab(tab: 'page-doc' | 'prd' | 'dev-tasks') {
+  activeDocTab.value = tab;
+  activePageDocVersion.value = 0;
+  if (tab === 'page-doc') loadPageDoc();
+  else if (tab === 'prd') loadPrdDoc();
+  else loadDevTasksDoc();
+}
+
+async function openComponentDoc(key: string, name: string) {
+  const comp = PAGE_PUBLIC_COMPONENTS.find(c => c.key === key);
+  if (!comp) return;
+  componentDocTitle.value = `公共组件说明 — ${name}`;
+  componentDocContent.value = '';
+  componentDocLoading.value = true;
+  componentDocVisible.value = true;
+  try {
+    const res = await fetch(`${comp.docUrl}?ts=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+    });
+    componentDocContent.value = res.ok ? await res.text() : '# 暂无说明\n当前暂无该组件的说明文档。';
+  } catch {
+    componentDocContent.value = '# 暂无说明\n当前暂无该组件的说明文档。';
+  } finally {
+    componentDocLoading.value = false;
+  }
+}
+
+function openPageDoc() {
+  pageDocVisible.value = true;
+  loadPageDoc();
+}
+
+watch(pageDocVisible, (visible) => {
+  if (visible && !pageDocContent.value) loadPageDoc();
+});
+
+/** 解析 markdown 为章节列表（## 开头为章节标题） */
+/** 页面说明版本 Tab：按一级标题拆分（Tab1 完整功能说明 / Tab2 最新迭代说明 / Tab3+ 往期存档） */
+interface PageDocVersion {
+  title: string;
+  content: string;
+}
+
+function parsePageDocVersions(text: string): PageDocVersion[] {
+  if (!text) return [];
+  const lines = text.split(/\r?\n/);
+  const versions: PageDocVersion[] = [];
+  let currentTitle = '';
+  let currentContent: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith('# ') && !line.startsWith('## ')) {
+      if (currentTitle) {
+        versions.push({ title: currentTitle, content: currentContent.join('\n').trim() });
+      }
+      currentTitle = line.replace(/^#\s+/, '').trim();
+      currentContent = [];
+    } else if (currentTitle) {
+      currentContent.push(line);
+    }
+  }
+  if (currentTitle) {
+    versions.push({ title: currentTitle, content: currentContent.join('\n').trim() });
+  }
+  return versions;
+}
+
+const pageDocVersions = computed(() => parsePageDocVersions(pageDocContent.value));
+const activePageDocVersion = ref(0);
+const activePageDocVersionContent = computed(() =>
+  pageDocVersions.value.length
+    ? pageDocVersions.value[activePageDocVersion.value]?.content ?? ''
+    : pageDocContent.value,
+);
+
+watch(pageDocVersions, (versions) => {
+  if (versions.length && activePageDocVersion.value >= versions.length) {
+    activePageDocVersion.value = 0;
+  }
+});
+
+const parsedDocSections = computed(() => parseMarkdownSections(activePageDocVersionContent.value));
+
+/** 解析组件文档 markdown 为章节列表 */
+const parsedComponentDocSections = computed(() => parseMarkdownSections(componentDocContent.value));
+
+/** 通用 markdown 章节解析器 */
+function parseMarkdownSections(text: string): { heading: string; content: string }[] {
+  if (!text) return [];
+  const lines = text.split('\n').filter(l => !l.startsWith('> '));
+  const sections: { heading: string; content: string }[] = [];
+  let currentHeading = '';
+  let currentContent: string[] = [];
+
+  for (const line of lines) {
+    if (line.startsWith('## ')) {
+      if (currentHeading) {
+        sections.push({ heading: currentHeading, content: currentContent.join('\n').trim() });
+      }
+      currentHeading = line.replace(/^##\s+/, '');
+      currentContent = [];
+    } else if (currentHeading || line.startsWith('# ')) {
+      if (line.startsWith('# ') && !currentHeading) {
+        currentHeading = line.replace(/^#\s+/, '');
+        continue;
+      }
+      currentContent.push(line);
+    }
+  }
+  if (currentHeading) {
+    sections.push({ heading: currentHeading, content: currentContent.join('\n').trim() });
+  }
+  return sections;
+}
+
+// 明细弹窗已提取为共享组件 PolicyDetailDialog
 /** 源 IP hover 行：直接 IP 单独一行，对象名一行 + 对象 IP 每行加点 */
-function srcIpHoverLines(row: PolicyRow): string[] {
-  const lines: string[] = [];
-  for (const item of row.srcIp || []) {
-    const objIps = row.srcIpObjectIps?.[item];
-    if (objIps?.length) {
-      lines.push(item);
-      objIps.forEach((ip) => lines.push('·' + ip));
-    } else {
-      lines.push(item);
-    }
-  }
-  return lines;
-}
-/** 目的 IP hover 行：同上 */
-function dstIpHoverLines(row: PolicyRow): string[] {
-  const lines: string[] = [];
-  for (const item of row.dstIp || []) {
-    const objIps = row.dstIpObjectIps?.[item];
-    if (objIps?.length) {
-      lines.push(item);
-      objIps.forEach((ip) => lines.push('·' + ip));
-    } else {
-      lines.push(item);
-    }
-  }
-  return lines;
-}
-/** 服务 hover 行：服务名一行 + 若有对象明细则下一行加点显示协议端口 */
+/** 服务 hover 行：服务名+: 换行 + 协议端口明细（每个对象可含多条协议端口） */
 function serviceHoverLines(row: PolicyRow): string[] {
   const lines: string[] = [];
-  for (const item of row.service || []) {
-    lines.push(item);
-    const detail = row.serviceObjectDetails?.[item];
-    if (detail) lines.push('·' + detail);
+  const items = row.service || [];
+  for (let i = 0; i < items.length; i++) {
+    if (i > 0) lines.push('───');
+    const item = items[i] as string;
+    lines.push(item + '：');
+    const details = row.serviceObjectDetails?.[String(item)];
+    if (details && details.length > 0) {
+      for (const d of details) {
+        lines.push(d);
+      }
+    } else {
+      lines.push(item);
+    }
   }
   return lines;
 }
@@ -1676,16 +2595,26 @@ function gotoSecPolicy(name: string) {
 function gotoNatPolicy(name?: string) {
   window.location.href = name ? getNatPolicyUrl(name) : '/nat-policy';
 }
-function gotoTagManage() {
-  window.location.href = '/tag-manage'; // 占位，内容待补充
+/** 将 Date 转为 yyyy-MM-dd 字符串 */
+function formatDateStr(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+/** 跳转到 syslog 采集配置（占位提示，不直接跳转） */
+function gotoSyslogConfig(filterAbnormal?: boolean) {
+  const url = filterAbnormal ? '/syslog-collection?filter=abnormal' : '/syslog-collection';
+  const msg = filterAbnormal ? `即将跳转至：${url}，过滤异常设备` : `即将跳转至：${url}`;
+  ElMessage.info(msg);
+}
+/** 跳转到访问数据采集配置（占位提示，不直接跳转） */
+function gotoDataCollectionConfig(filterAbnormal?: boolean) {
+  const url = filterAbnormal ? '/data-collection?filter=abnormal' : '/data-collection';
+  const msg = filterAbnormal ? `即将跳转至：${url}，过滤异常设备` : `即将跳转至：${url}`;
+  ElMessage.info(msg);
 }
 
-// 策略明细-源数据（配置文件格式，多行）
-const detailSourceData = computed(() => {
-  const d = rowDetailData.value;
-  if (!d) return '';
-  return `rule permit tcp source ${(d.srcIp && d.srcIp[0]) || 'any'} destination ${(d.dstIp && d.dstIp[0]) || 'any'} service ${(d.service && d.service[0]) || 'any'}`;
-});
 
 // 批量操作
 const selectedRows = ref<PolicyRow[]>([]);
@@ -1732,6 +2661,7 @@ const DEFAULT_COLUMN_FIELDS: Record<string, ColumnFieldDef[]> = {
   policyInfo: [
     { key: 'name', label: '策略名称', visible: true },
     { key: 'id', label: '策略ID', visible: true },
+    { key: 'deviceName', label: '防火墙名称', visible: true },
     { key: 'scoreInfo', label: '评分信息', visible: true },
   ],
   src: [
@@ -1743,9 +2673,10 @@ const DEFAULT_COLUMN_FIELDS: Record<string, ColumnFieldDef[]> = {
     { key: 'zone', label: '域', visible: true },
     { key: 'ip', label: 'IP', visible: true },
     { key: 'dnat', label: 'DNAT', visible: true },
+    { key: 'appDomain', label: '应用/域名', visible: true },
   ],
-  statusPriority: [
-    { key: 'status', label: '状态', visible: true },
+  runStatus: [
+    { key: 'enabled', label: '启用状态', visible: true },
     { key: 'priority', label: '优先级', visible: true },
   ],
   deviceInfo: [
@@ -1763,16 +2694,132 @@ function cloneFieldsForKey(key: string): ColumnFieldDef[] | undefined {
   return defs ? defs.map((f) => ({ ...f })) : undefined;
 }
 
-function getPolicyScoreTagType(row: PolicyRow): 'danger' | 'warning' | 'success' {
-  if (row.scoreLevel === 'veryBad' || row.scoreLevel === 'bad') return 'danger';
-  if (row.scoreLevel === 'normal') return 'warning';
+function getPolicyScoreTagType(row: PolicyRow): 'danger' | 'warning' | 'success' | 'info' {
+  if (row.scoreLevel === 'veryBad') return 'danger';
+  if (row.scoreLevel === 'bad') return 'warning';
+  if (row.scoreLevel === 'normal') return 'info';
   return 'success';
+}
+
+function getPolicyScoreTagClass(row: PolicyRow): string {
+  const level = row.scoreLevel ?? 'excellent';
+  return `policy-score-tag--${level}`;
 }
 
 function formatPolicyScoreTag(row: PolicyRow): string {
   const label = row.scoreLevelLabel ?? getScoreLevelMeta(row.scoreLevel).label;
   const score = row.score ?? getScoreLevelMeta(row.scoreLevel).score;
   return `${label} ${score}分`;
+}
+
+/** 应用/域名：每行一个条目 */
+function appDomainActiveType(row: PolicyRow): 'app' | 'domain' | null {
+  const hasApps = (row.appNames?.length ?? 0) > 0;
+  const hasDomains = (row.domainNames?.length ?? 0) > 0;
+  if (hasApps && !hasDomains) return 'app';
+  if (hasDomains && !hasApps) return 'domain';
+  return null;
+}
+
+function policyIdNameTooltip(row: PolicyRow): string {
+  const parts: string[] = [];
+  if (row.id) parts.push(`<b>rule</b> ${row.id}`);
+  if (row.name) parts.push(`<b>name</b> ${row.name}`);
+  parts.push(`<b>action</b> ${row.action === 'allow' ? 'pass' : 'deny'}`);
+  parts.push(`<b>source-zone</b> ${row.srcZone || '-'}`);
+  parts.push(`<b>destination-zone</b> ${row.dstZone || '-'}`);
+  if (row.srcIp?.length) parts.push(`<b>source-ip</b> ${row.srcIp.join('，')}`);
+  if (row.dstIp?.length) parts.push(`<b>destination-ip</b> ${row.dstIp.join('，')}`);
+  if (row.service?.length) parts.push(`<b>service</b> ${row.service.join('，')}`);
+  return parts.join('<br>');
+}
+
+function openRowDetail(row: PolicyRow) {
+  rowDetailData.value = row;
+  rowDetailVisible.value = true;
+}
+
+function appDomainSingleLineText(row: PolicyRow): string {
+  const apps = row.appNames ?? [];
+  const domains = row.domainNames ?? [];
+  if (apps.length) return apps.join('，');
+  if (domains.length) return domains.join('，');
+  return '';
+}
+
+/** 源列单元格 hover 分类信息 */
+function srcCellTooltip(row: PolicyRow): string {
+  const parts: string[] = [];
+  parts.push(`<b>安全域</b>：${row.srcZone || '-'}`);
+  const addrLines: string[] = [];
+  for (const item of row.srcIp || []) {
+    const objIps = row.srcIpObjectIps?.[item];
+    if (objIps?.length) {
+      addrLines.push(`${item}:<br>${objIps.join('<br>')}`);
+    } else {
+      addrLines.push(item);
+    }
+  }
+  if (addrLines.length) {
+    parts.push(`<b>源地址</b>：<br>${addrLines.join('<br>')}`);
+  }
+  const snatLines: string[] = [];
+  for (const rule of row.snatRules || []) {
+    snatLines.push(`${rule.fromIp} 转 ${rule.toIp}（${rule.valid ? '有效' : '无效'}）`);
+  }
+  if (snatLines.length) {
+    parts.push(`<b>SNAT</b>：<br>${snatLines.join('<br>')}`);
+  }
+  return parts.join('<hr>');
+}
+
+/** 目的列单元格 hover 分类信息 */
+function dstCellTooltip(row: PolicyRow): string {
+  const parts: string[] = [];
+  parts.push(`<b>安全域</b>：${row.dstZone || '-'}`);
+  const addrLines: string[] = [];
+  for (const item of row.dstIp || []) {
+    const objIps = row.dstIpObjectIps?.[item];
+    if (objIps?.length) {
+      addrLines.push(`${item}:<br>${objIps.join('<br>')}`);
+    } else {
+      addrLines.push(item);
+    }
+  }
+  if (addrLines.length) {
+    parts.push(`<b>目的地址</b>：<br>${addrLines.join('<br>')}`);
+  }
+  const dnatLines: string[] = [];
+  for (const rule of row.dnatRules || []) {
+    dnatLines.push(`${rule.fromIp} 转 ${rule.toIp}（${rule.valid ? '有效' : '无效'}）`);
+  }
+  if (dnatLines.length) {
+    parts.push(`<b>DNAT</b>：<br>${dnatLines.join('<br>')}`);
+  }
+  const apps = row.appNames ?? [];
+  const domains = row.domainNames ?? [];
+  if (apps.length || domains.length) {
+    const items: string[] = [];
+    if (apps.length) items.push(`应用：${apps.join('，')}`);
+    if (domains.length) items.push(`域名：${domains.join('，')}`);
+    parts.push(`<b>应用/域名</b><br>${items.join('<br>')}`);
+  }
+  return parts.join('<hr>');
+}
+
+/** 区域 hover：仅展示安全域完整信息 */
+function zoneTooltip(zone: string): string {
+  return `<b>安全域</b>：${zone || '-'}`;
+}
+
+/** 应用/域名 hover：仅展示关联应用/域名完整信息 */
+function appDomainTooltip(row: PolicyRow): string {
+  const apps = row.appNames ?? [];
+  const domains = row.domainNames ?? [];
+  const items: string[] = [];
+  if (apps.length) items.push(`应用：${apps.join('，')}`);
+  if (domains.length) items.push(`域名：${domains.join('，')}`);
+  return items.join('<br>');
 }
 
 function formatScoreReportTag(row: PolicyRow): string {
@@ -1821,17 +2868,16 @@ function openOptimizeFromScoreReport(item?: SecurityPolicyScoreReportItem) {
 }
 
 const defaultColumnDefs: ColumnDef[] = [
-  { key: 'policyInfo', label: '策略信息', visible: true, fixed: false, order: 0, fields: cloneFieldsForKey('policyInfo') },
-  { key: 'src', label: '源', visible: true, fixed: false, order: 1, fields: cloneFieldsForKey('src') },
-  { key: 'dst', label: '目的', visible: true, fixed: false, order: 2, fields: cloneFieldsForKey('dst') },
-  { key: 'service', label: '服务', visible: true, fixed: false, order: 3 },
-  { key: 'action', label: '动作', visible: true, fixed: false, order: 4 },
-  { key: 'hitInfo', label: '命中信息', visible: true, fixed: false, order: 5 },
-  { key: 'optimizeType', label: '优化类型', visible: true, fixed: false, order: 6 },
-  { key: 'statusPriority', label: '状态/优先级', visible: true, fixed: false, order: 6, fields: cloneFieldsForKey('statusPriority') },
-  { key: 'deviceInfo', label: '设备信息', visible: true, fixed: false, order: 7, fields: cloneFieldsForKey('deviceInfo') },
-  { key: 'archive', label: '档案', visible: true, fixed: false, order: 8, fields: cloneFieldsForKey('archive') },
-  { key: 'operation', label: '操作', visible: true, fixed: 'right', order: 9 },
+  { key: 'policyInfo', label: '策略信息', visible: true, fixed: 'left', order: 0, fields: cloneFieldsForKey('policyInfo') },
+  { key: 'hitInfo', label: '命中信息', visible: true, fixed: false, order: 1 },
+  { key: 'src', label: '源', visible: true, fixed: false, order: 2, fields: cloneFieldsForKey('src') },
+  { key: 'dst', label: '目的', visible: true, fixed: false, order: 3, fields: cloneFieldsForKey('dst') },
+  { key: 'service', label: '服务', visible: true, fixed: false, order: 4 },
+  { key: 'action', label: '动作/时间', visible: true, fixed: false, order: 5 },
+  { key: 'runStatus', label: '状态', visible: true, fixed: false, order: 6, fields: cloneFieldsForKey('runStatus') },
+  { key: 'enableLog', label: '启用日志', visible: true, fixed: false, order: 7 },
+  { key: 'optimizeType', label: '优化类型', visible: true, fixed: false, order: 8 },
+  { key: 'archive', label: '档案', visible: true, fixed: false, order: 9, fields: cloneFieldsForKey('archive') },
 ];
 
 function deepCloneCols(cols: ColumnDef[]): ColumnDef[] {
@@ -1963,10 +3009,6 @@ function columnFixedProp(col: ColumnDef): 'left' | 'right' | undefined {
   return undefined;
 }
 
-function isMultiFieldColumnDef(col: ColumnDef): boolean {
-  return !!(col.fields && col.fields.length > 1);
-}
-
 function isFieldVisible(colKey: string, fieldKey: string): boolean {
   const col = columnDefs.value.find((c) => c.key === colKey);
   if (!col?.visible) return false;
@@ -1984,19 +3026,6 @@ function onColumnVisibleChange(col: ColumnDef, val: boolean) {
   }
 }
 
-function onFieldVisibleChange(col: ColumnDef, fieldKey: string, val: boolean) {
-  if (!col.fields?.length) return;
-  if (!val) {
-    const visibleCount = col.fields.filter((f) => f.visible && f.key !== fieldKey).length;
-    if (visibleCount === 0) {
-      ElMessage.warning('至少保留一个子字段显示');
-      return;
-    }
-  }
-  const f = col.fields.find((x) => x.key === fieldKey);
-  if (f) f.visible = val;
-}
-
 function filterColumnList() {
   // Enter 触发过滤，computed 已响应 keyword，无需额外逻辑
 }
@@ -2010,37 +3039,6 @@ function resetColumnTemplate() {
   columnSettingTemplate.value = 'default';
   localStorage.removeItem(COLUMN_DEFAULT_OVERRIDE_KEY);
   columnDefs.value = deepCloneCols(defaultColumnDefs);
-}
-
-function snapshotColumnDefsForTemplate(): ColumnDef[] {
-  return columnDefs.value.map((c) => ({
-    key: c.key,
-    label: c.label,
-    visible: c.visible,
-    fixed: c.fixed,
-    order: c.order,
-    fields: c.fields ? c.fields.map((f) => ({ ...f })) : undefined,
-  }));
-}
-
-/** 将当前列设置写入选中的列表样式（模版），表格已实时跟随 columnDefs，保存用于持久化与对齐模版快照 */
-function saveCurrentColumnTemplate() {
-  const id = columnSettingTemplate.value;
-  const tpl = columnTemplates.value.find((x) => x.id === id);
-  if (!tpl) {
-    ElMessage.warning('未找到当前列表样式');
-    return;
-  }
-  tpl.columns = snapshotColumnDefsForTemplate();
-  if (id === 'default') {
-    localStorage.setItem(COLUMN_DEFAULT_OVERRIDE_KEY, JSON.stringify(tpl.columns));
-  } else {
-    localStorage.setItem(
-      COLUMN_STORAGE_KEY,
-      JSON.stringify(columnTemplates.value.filter((t) => t.id !== 'default'))
-    );
-  }
-  ElMessage.success('已保存');
 }
 
 function batchColumnOp(op: 'hide' | 'show' | 'pinTop' | 'pinBottom' | 'moveUp' | 'moveDown') {
@@ -2134,7 +3132,7 @@ function saveColumnTemplate() {
 }
 
 watch(
-  [selectedDeviceId, tagFilters],
+  [selectedDeviceIds, tagFilters],
   () => {
     if (suppressAutoSearch.value) return;
     doSearch({ skipEmptyCheck: true });
@@ -2155,10 +3153,29 @@ function optimizeTagsDisplay(row: PolicyRow): string[] {
   const quality = (row.qualityFlags || []).map((k) => OPTIMIZE_LABELS[k] ?? QUALITY_LABELS[k] ?? k);
   return [...lifecycle, ...risk, ...quality];
 }
+
+/** 列表导出：全部/选中/当前页（单字段列 + 命中字段 + 源/目的画像富化列） */
+async function handleExportPolicies(scope: 'all' | 'selected' | 'current') {
+  const rows =
+    scope === 'all' ? tableData.value : scope === 'selected' ? selectedRows.value : paginatedTableData.value;
+  if (!rows.length) {
+    ElMessage.warning('没有可导出的数据');
+    return;
+  }
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+  const ok = await exportPolicyExcel(rows, `命中分析列表导出_${stamp}`, {
+    includeHit: true,
+    optimizeLabels: optimizeTagsDisplay,
+  });
+  if (ok) ElMessage.success('导出成功');
+}
 const optimizeDialogRow = ref<PolicyRow | null>(null);
 const optimizeMaximized = ref(true);
 const optimizeSelectedType = ref('');
 const optimizeSelectedAction = ref('');
+const optimizeConverge = usePolicyConverge(optimizeDialogRow, () => {
+  optimizeVisible.value = false;
+});
 const optimizeDeleteRefs = ref(false);
 const optimizeDeleteRefsLocked = ref(false);
 const optimizeDeleteRefsMsg = ref('');
@@ -2181,26 +3198,26 @@ const optimizeConvergeForm = ref({
 const OPTIMIZE_ACTION_MATRIX: Record<string, { actions: string[]; suggestion: string }> = {
   已停用: { actions: ['启用', '删除'], suggestion: '恢复业务可启用；无业务可删除。' },
   已过期: { actions: ['删除'], suggestion: '无持续需求建议删除。' },
-  冗余策略: { actions: ['加白', '删除'], suggestion: '由上位策略覆盖，建议清理。' },
-  冗余: { actions: ['加白', '删除'], suggestion: '由上位策略覆盖，建议清理。' },
+  冗余策略: { actions: ['加白', '删除'], suggestion: '被优先级高的大范围策略覆盖，建议删除冗余无效策略。' },
+  冗余: { actions: ['加白', '删除'], suggestion: '被优先级高的大范围策略覆盖，建议删除冗余无效策略。' },
   冲突策略: {
     actions: ['加白', '删除'],
-    suggestion: '明确业务意图后拆解为无重叠条件集合，或调整顺序并固化。',
+    suggestion: '明确业务意图清理不符合业务的策略。',
   },
   冲突: {
     actions: ['加白', '删除'],
-    suggestion: '明确业务意图后拆解为无重叠条件集合，或调整顺序并固化。',
+    suggestion: '明确业务意图清理不符合业务的策略。',
   },
   隐藏拒绝: {
     actions: ['移动', '加白', '删除'],
-    suggestion: '被上位策略隐藏，建议移动顺序或拆分上位策略。',
+    suggestion: '被优先级高的大范围允许策略隐藏，建议调整顺序将拒绝策略移到允许策略之前。',
   },
   隐藏: {
     actions: ['移动', '加白', '删除'],
-    suggestion: '被上位策略隐藏，建议移动顺序或拆分上位策略。',
+    suggestion: '被优先级高的大范围允许策略隐藏，建议调整顺序将拒绝策略移到允许策略之前。',
   },
-  重复策略: { actions: ['加白', '删除'], suggestion: '保留一条主策略，其余清理。' },
-  重复: { actions: ['加白', '删除'], suggestion: '保留一条主策略，其余清理。' },
+  重复策略: { actions: ['加白', '删除'], suggestion: '保留优先级最高的策略，其余清理。' },
+  重复: { actions: ['加白', '删除'], suggestion: '保留优先级最高的策略，其余清理。' },
   空区域: { actions: ['加白', '删除'], suggestion: '补齐区域或清理无效策略。' },
   空对象: { actions: ['加白', '删除'], suggestion: '补齐对象成员或清理无效策略。' },
   可合并策略: { actions: ['合并', '加白', '删除'], suggestion: '合并同类规则减少维护成本。' },
@@ -2310,8 +3327,11 @@ type OptimizeFieldKey =
   | 'srcZone'
   | 'dstZone'
   | 'srcIp'
+  | 'srcObjects'
   | 'dstIp'
-  | 'service'
+  | 'dstObjects'
+  | 'port'
+  | 'serviceObject'
   | 'action'
   | 'status'
   | 'priority';
@@ -2320,22 +3340,55 @@ const optimizeCompareFields: Array<{ key: OptimizeFieldKey; label: string }> = [
   { key: 'nameId', label: '名称/ID' },
   { key: 'srcZone', label: '源区域' },
   { key: 'dstZone', label: '目的区域' },
-  { key: 'srcIp', label: '源对象' },
-  { key: 'dstIp', label: '目的对象' },
-  { key: 'service', label: '服务对象' },
+  { key: 'srcIp', label: '源IP' },
+  { key: 'srcObjects', label: '源对象' },
+  { key: 'dstIp', label: '目的IP' },
+  { key: 'dstObjects', label: '目的对象' },
+  { key: 'port', label: '端口' },
+  { key: 'serviceObject', label: '服务对象' },
   { key: 'action', label: '动作' },
   { key: 'status', label: '状态' },
   { key: 'priority', label: '优先级' },
 ];
+
+/** 拆分 IP 与对象：对象名在 srcIpObjectIps / dstIpObjectIps 的 key 中，其余视为 IP */
+function splitIpValues(row: PolicyRow, key: 'srcIp' | 'dstIp'): { ips: string[]; objects: string[] } {
+  const items = row[key] || [];
+  const objectMap = key === 'srcIp' ? row.srcIpObjectIps : row.dstIpObjectIps;
+  const objectNames = new Set(objectMap ? Object.keys(objectMap) : []);
+  const ips: string[] = [];
+  const objects: string[] = [];
+  for (const item of items) {
+    if (objectNames.has(item)) objects.push(item);
+    else ips.push(item);
+  }
+  return { ips, objects };
+}
+
+/** 拆分端口与服务对象：服务对象名在 serviceObjectDetails 的 key 中，其余视为端口 */
+function splitServiceValues(row: PolicyRow): { ports: string[]; objects: string[] } {
+  const items = row.service || [];
+  const objectNames = new Set(row.serviceObjectDetails ? Object.keys(row.serviceObjectDetails) : []);
+  const ports: string[] = [];
+  const objects: string[] = [];
+  for (const item of items) {
+    if (objectNames.has(item)) objects.push(item);
+    else ports.push(item);
+  }
+  return { ports, objects };
+}
 
 function optimizeFieldValue(row: PolicyRow | null, key: OptimizeFieldKey): string {
   if (!row) return '-';
   if (key === 'nameId') return `${row.name} / ${row.id}`;
   if (key === 'srcZone') return row.srcZone || '-';
   if (key === 'dstZone') return row.dstZone || '-';
-  if (key === 'srcIp') return row.srcIp?.join('，') || '-';
-  if (key === 'dstIp') return row.dstIp?.join('，') || '-';
-  if (key === 'service') return row.service?.join('，') || '-';
+  if (key === 'srcIp') return splitIpValues(row, 'srcIp').ips.join('，') || '-';
+  if (key === 'srcObjects') return splitIpValues(row, 'srcIp').objects.join('，') || '-';
+  if (key === 'dstIp') return splitIpValues(row, 'dstIp').ips.join('，') || '-';
+  if (key === 'dstObjects') return splitIpValues(row, 'dstIp').objects.join('，') || '-';
+  if (key === 'port') return splitServiceValues(row).ports.join('，') || '-';
+  if (key === 'serviceObject') return splitServiceValues(row).objects.join('，') || '-';
   if (key === 'action') return row.action === 'allow' ? '允许' : '拒绝';
   if (key === 'status') return row.enabled ? '启用' : '停用';
   if (key === 'priority') return String(row.priority ?? '-');
@@ -2343,6 +3396,7 @@ function optimizeFieldValue(row: PolicyRow | null, key: OptimizeFieldKey): strin
 }
 
 function optimizeDifferent(base: PolicyRow | null, peer: PolicyRow | null, key: OptimizeFieldKey): boolean {
+  if (!peer) return false;
   return optimizeFieldValue(base, key) !== optimizeFieldValue(peer, key);
 }
 
@@ -2432,11 +3486,6 @@ function onToggleDeleteRefs() {
     optimizeDeleteRefsMsg.value = `对象${rst.objectName}已被引用不支持删除！`;
     ElMessage.warning(optimizeDeleteRefsMsg.value);
   }
-}
-
-function confirmConverge() {
-  optimizeGeneratedCommand.value = buildOptimizeCommand('收敛');
-  optimizeConfigSummary.value = '';
 }
 
 function confirmRemark() {
@@ -2567,11 +3616,6 @@ function openConfigCompare() {
   configCompareVisible.value = true;
 }
 
-function openConfigDownload() {
-  configDownloadDevices.value = selectedDeviceId.value ? [selectedDeviceId.value] : [];
-  configDownloadVisible.value = true;
-}
-
 function onConfigFileChange(file: any) {
   if (file?.raw) {
     configImportFiles.value = [...configImportFiles.value, file.raw];
@@ -2601,6 +3645,7 @@ function openOptimizeDialog(row: PolicyRow, preferredType?: string) {
     : currentTypes[0] ?? '';
   chooseDefaultAction();
   resetOptimizeLowerPanel();
+  optimizeConverge.analyze();
   optimizeGeneratedCommand.value = optimizeShowCommandArea.value
     ? buildOptimizeCommand(optimizeSelectedAction.value)
     : '';
@@ -2664,6 +3709,7 @@ const archiveForm = ref({
   ticket: '',
   executorDate: '',
 });
+const archiveWorkOrderInfo = ref('');
 const archiveBusinessTagPopoverVisible = ref(false);
 const archiveAddTagVisible = ref(false);
 const archiveNewTagName = ref('');
@@ -2692,6 +3738,7 @@ function openArchiveEdit(row: PolicyRow) {
     ticket: parsed.ticket,
     executorDate: parsed.executorDate,
   };
+  archiveWorkOrderInfo.value = [parsed.business, parsed.purpose, parsed.applicant, parsed.owner, parsed.ticket, parsed.executorDate].filter(Boolean).join('｜');
   archiveBusinessTagPopoverVisible.value = false;
   archiveAddTagVisible.value = false;
   archiveNewTagName.value = '';
@@ -2722,15 +3769,16 @@ function saveArchiveAddTag() {
 function saveArchiveEdit() {
   const row = archiveEditRow.value;
   if (!row) return;
+  const parts = archiveWorkOrderInfo.value.split('｜');
   const tagNames = archiveForm.value.businessTags.map((t) => t.name);
   row.archive = buildArchiveString({
     businessTags: tagNames,
-    business: archiveForm.value.business,
-    purpose: archiveForm.value.purpose,
-    applicant: archiveForm.value.applicant,
-    owner: archiveForm.value.owner,
-    ticket: archiveForm.value.ticket,
-    executorDate: archiveForm.value.executorDate,
+    business: parts[0] || '',
+    purpose: parts[1] || '',
+    applicant: parts[2] || '',
+    owner: parts[3] || '',
+    ticket: parts[4] || '',
+    executorDate: parts[5] || '',
   });
   archiveEditVisible.value = false;
 }
@@ -2748,6 +3796,7 @@ const archiveBatchForm = ref({
   ticket: '',
   executorDate: '',
 });
+const archiveBatchWorkOrderInfo = ref('');
 const archiveBatchSelectedTagIds = ref<string[]>([]);
 const archiveBatchTagList = ref<BusinessTagItem[]>([]);
 const archiveBatchTagPopoverVisible = ref(false);
@@ -2786,16 +3835,23 @@ function saveArchiveEditBatch() {
   }
   const f = archiveBatchForm.value;
   const tagNames = f.businessTags.map((t) => t.name);
+  const parts = archiveBatchWorkOrderInfo.value.split('｜');
+  const woBusiness = parts[0] || '';
+  const woPurpose = parts[1] || '';
+  const woApplicant = parts[2] || '';
+  const woOwner = parts[3] || '';
+  const woTicket = parts[4] || '';
+  const woExecutorDate = parts[5] || '';
   policies.forEach((row) => {
     const parsed = parseArchive(row.archive || '');
     const updates = {
       businessTags: tagNames.length ? tagNames : parsed.businessTags,
-      business: f.business || parsed.business,
-      purpose: f.purpose || parsed.purpose,
-      applicant: f.applicant || parsed.applicant,
-      owner: f.owner || parsed.owner,
-      ticket: f.ticket || parsed.ticket,
-      executorDate: f.executorDate || parsed.executorDate,
+      business: woBusiness || parsed.business,
+      purpose: woPurpose || parsed.purpose,
+      applicant: woApplicant || parsed.applicant,
+      owner: woOwner || parsed.owner,
+      ticket: woTicket || parsed.ticket,
+      executorDate: woExecutorDate || parsed.executorDate,
     };
     row.archive = buildArchiveString(updates);
   });
@@ -2874,12 +3930,1203 @@ function onNatSelectionChange(rows: NatRule[]) {
   natSelectedRules.value = rows;
 }
 
+// ====== 命中分析弹窗逻辑 ======
+
+/** 命中分析数据 */
+const hitAnalysisData = ref<HitAnalysisData | null>(null);
+/** 命中分析数据缓存：key=row.id，确保列表与弹窗使用同一份 HitAnalysisData */
+const hitAnalysisCache = new Map<string, HitAnalysisData>();
+
+/** 命中排序字段：最近命中时间 / 命中次数 */
+type HitSortField = 'lastHitTime' | 'hitCount';
+
+/** 排序字段选项（命中分析弹窗 / 下载报告弹窗共用） */
+const HIT_SORT_FIELD_OPTIONS: Array<{ value: HitSortField; label: string }> = [
+  { value: 'lastHitTime', label: '最近命中时间' },
+  { value: 'hitCount', label: '命中次数' },
+];
+
+/** 命中分析弹窗排序字段（默认最近命中时间） */
+const hitAnalysisSortField = ref<HitSortField>('lastHitTime');
+
+/** 按排序字段排序命中统计项：最近命中时间 / 命中次数，均倒序 */
+function sortHitStatItems(items: HitStatItem[], field: HitSortField): HitStatItem[] {
+  return [...items].sort((a, b) =>
+    field === 'hitCount' ? b.hitCount - a.hitCount : (b.lastHitTime || '').localeCompare(a.lastHitTime || ''),
+  );
+}
+
+/** 按排序字段排序策略访问记录：最近命中时间对应最后命中时间 / 命中次数，均倒序 */
+function sortAccessList(records: PolicyAccessRecord[], field: HitSortField): PolicyAccessRecord[] {
+  return [...records].sort((a, b) =>
+    field === 'hitCount' ? b.count - a.count : (b.lastTime || '').localeCompare(a.lastTime || ''),
+  );
+}
+
+/** 命中分析弹窗按排序字段排序后的数据（仅影响表格展示顺序，不影响饼图与统计口径） */
+const sortedHitAnalysisData = computed<HitAnalysisData | null>(() => {
+  const data = hitAnalysisData.value;
+  if (!data) return null;
+  return {
+    ...data,
+    srcIpHits: sortHitStatItems(data.srcIpHits, hitAnalysisSortField.value),
+    dstIpHits: sortHitStatItems(data.dstIpHits, hitAnalysisSortField.value),
+    dstPortHits: sortHitStatItems(data.dstPortHits, hitAnalysisSortField.value),
+    accessList: sortAccessList(data.accessList, hitAnalysisSortField.value),
+  };
+});
+
+/** 趋势图时间范围 */
+const trendTimeStart = ref('');
+const trendTimeEnd = ref('');
+const trendTimeQuickKey = ref<string>('7d');
+const trendDateRange = ref<[Date, Date] | null>(null);
+/** 全部快捷时间选项（用于弹窗内） */
+const allTrendTimeOptions = [
+  { value: '5min', label: '最近5分钟' },
+  { value: '1h', label: '最近1小时' },
+  { value: '24h', label: '最近24小时' },
+  { value: 'today', label: '今日' },
+  { value: 'yesterday', label: '昨天' },
+  { value: '7d', label: '最近7天' },
+  { value: '1m', label: '最近1个月' },
+  { value: '3m', label: '最近3个月' },
+  { value: '6m', label: '最近6个月' },
+  { value: '1y', label: '最近1年' },
+  { value: 'custom', label: '自定义' },
+];
+/** 顶部 Tab 快捷时间 — 对齐策略收敛弹窗 */
+const trendTimeOptions = [
+  { value: 'today', label: '今日' },
+  { value: '7d', label: '最近7天' },
+  { value: '1m', label: '最近1个月' },
+  { value: '3m', label: '最近3个月' },
+  { value: '6m', label: '最近6个月' },
+  { value: '1y', label: '最近1年' },
+  { value: 'custom', label: '自定义' },
+];
+
+/** 时间选择弹窗可见 */
+const trendTimePickerVisible = ref(false);
+
+function applyTrendTimeQuick(key: string) {
+  trendTimeQuickKey.value = key;
+  trendTimePickerVisible.value = false;
+  if (key === 'custom') {
+    trendTimePickerVisible.value = true;
+    return;
+  }
+  const now = Date.now();
+  const dayMs = 86400000;
+  let startOffset = 7 * dayMs;
+  switch (key) {
+    case '5min': startOffset = 5 * 60 * 1000; break;
+    case '1h': startOffset = 60 * 60 * 1000; break;
+    case '24h': startOffset = dayMs; break;
+    case 'today': startOffset = dayMs - (now % dayMs); break;
+    case 'yesterday': startOffset = (now % dayMs) + dayMs; break;
+    case '7d': startOffset = 7 * dayMs; break;
+    case '1m': startOffset = 30 * dayMs; break;
+    case '3m': startOffset = 90 * dayMs; break;
+    case '6m': startOffset = 180 * dayMs; break;
+    case '1y': startOffset = 365 * dayMs; break;
+    default: return;
+  }
+  const end = new Date(now);
+  const start = new Date(now - startOffset);
+  trendTimeStart.value = formatTrendTime(start);
+  trendTimeEnd.value = formatTrendTime(end);
+  trendDateRange.value = [start, end];
+  renderTrendChart();
+}
+function formatTrendTime(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+function onPickerConfirm() {
+  if (trendDateRange.value && trendDateRange.value[0] && trendDateRange.value[1]) {
+    onTrendDateRangeChange(trendDateRange.value);
+  }
+  trendTimePickerVisible.value = false;
+}
+function onTrendDateRangeChange(val: [Date, Date] | null) {
+  if (!val || !val[0] || !val[1]) return;
+  trendTimeQuickKey.value = '';
+  trendTimeStart.value = formatTrendTime(val[0]);
+  trendTimeEnd.value = formatTrendTime(val[1]);
+  renderTrendChart();
+}
+
+/** 对象内成员合并连续 IP 段（一个 IP 一行，连续 IP 自动合并占一行） */
+function mergeConsecutiveIps(ips: string[]): string[] {
+  const pure: Array<{ n: number; ip: string }> = [];
+  const others: string[] = [];
+  for (const ip of ips) {
+    const m = ip.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+    if (m) pure.push({ n: ((+m[1]! * 256 + +m[2]!) * 256 + +m[3]!) * 256 + +m[4]!, ip });
+    else others.push(ip);
+  }
+  pure.sort((a, b) => a.n - b.n);
+  const out: string[] = [];
+  let i = 0;
+  while (i < pure.length) {
+    const start = i;
+    while (i + 1 < pure.length && pure[i + 1]!.n === pure[i]!.n + 1) i += 1;
+    if (i === start) out.push(pure[start]!.ip);
+    else out.push(`${pure[start]!.ip}-${pure[i]!.ip}`);
+    i += 1;
+  }
+  out.push(...others);
+  return out;
+}
+
+/** 原始源/目的/端口信息行（对象平铺 + 直接元素，供命中分析弹窗区块展示） */
+function rawSideLines(kind: 'src' | 'dst' | 'port'): string[] {
+  const row = hitAnalysisRowData.value;
+  if (!row) return [];
+  const lines: string[] = [];
+  if (kind === 'port') {
+    const svcObj = (row as any).serviceObjectDetails ?? {};
+    for (const svc of row.service ?? []) {
+      const details = svcObj[svc];
+      if (details && details.length > 0) {
+        lines.push(`- ${svc}：`);
+        for (const d of details) lines.push(`    ${d}`);
+      } else {
+        lines.push(`- ${svc}`);
+      }
+    }
+    return lines;
+  }
+  const items = kind === 'src' ? (row.srcIp ?? []) : (row.dstIp ?? []);
+  const objMap = kind === 'src' ? (row.srcIpObjectIps ?? {}) : (row.dstIpObjectIps ?? {});
+  for (const item of items) {
+    const members = objMap[item];
+    if (members && members.length > 0) {
+      lines.push(`- ${item}：`);
+      for (const seg of mergeConsecutiveIps(members)) lines.push(`    ${seg}`);
+    } else {
+      lines.push(`- ${item}`);
+    }
+  }
+  return lines;
+}
+const rawSrcLines = computed(() => rawSideLines('src'));
+const rawDstLines = computed(() => rawSideLines('dst'));
+const rawPortLines = computed(() => rawSideLines('port'));
+/** 标题行单行回显（多个逗号隔开，超出省略，hover 展示多行平铺浮窗） */
+const rawSrcInline = computed(() => (hitAnalysisRowData.value?.srcIp ?? []).join('，'));
+const rawDstInline = computed(() => (hitAnalysisRowData.value?.dstIp ?? []).join('，'));
+const rawPortInline = computed(() => (hitAnalysisRowData.value?.service ?? []).join('，'));
+
+/** 基于收敛引擎的命中率计算结果（命中分析弹窗各区块使用） */
+const computedHitRates = computed<HitRateResult | null>(() => {
+  if (!hitAnalysisRowData.value || !hitAnalysisData.value) return null;
+  return calculateHitRates(hitAnalysisRowData.value, hitAnalysisData.value);
+});
+
+/** 将引擎计算的命中率同步回列表行，保持列表与弹窗数据一致 */
+watch(computedHitRates, (rates) => {
+  if (rates && hitAnalysisRowData.value) {
+    hitAnalysisRowData.value.hitPolicyRate = rates.overallRate;
+    hitAnalysisRowData.value.hitCount = rates.totalHitCount;
+    hitAnalysisRowData.value.hitSrcRate = rates.src.rate ?? undefined;
+    hitAnalysisRowData.value.hitDstRate = rates.dst.rate ?? undefined;
+    hitAnalysisRowData.value.hitSvcRate = rates.port.rate ?? undefined;
+  }
+}, { immediate: false });
+
+/** 打开收敛弹窗（从命中分析工具栏触发，已移除；改为各区块按钮/操作栏触发） */
+function openHitConverge(type: ConvergeTabType) {
+  if (!hitAnalysisRowData.value) return;
+  hitConvergeRowData.value = hitAnalysisRowData.value;
+  activeConvergeTab.value = type;
+  convergePolicyName.value = `${hitConvergeRowData.value.name ?? hitConvergeRowData.value.id ?? ''}${CONVERGE_SUFFIX}`;
+
+  // 根据入口类型设置收敛勾选项默认值
+  if (type === 'policy') {
+    convergeSrcFormat.value = 'mask';
+    convergeDstFormat.value = 'mask';
+    convergePortChecked.value = true;
+  } else if (type === 'srcIp') {
+    convergeSrcFormat.value = 'mask';
+    convergeDstFormat.value = 'none';
+    convergePortChecked.value = false;
+  } else if (type === 'dstIp') {
+    convergeSrcFormat.value = 'none';
+    convergeDstFormat.value = 'mask';
+    convergePortChecked.value = false;
+  } else {
+    convergeSrcFormat.value = 'none';
+    convergeDstFormat.value = 'none';
+    convergePortChecked.value = true;
+  }
+
+  // 确保命中分析数据已加载，优先从缓存获取
+  if (!hitAnalysisData.value && hitConvergeRowData.value.id) {
+    hitAnalysisData.value = hitAnalysisCache.get(hitConvergeRowData.value.id) ?? generateHitAnalysisData(hitConvergeRowData.value);
+  }
+  if (!hitAnalysisData.value) return;
+
+  // 同步命中分析弹窗选中的时间到策略收敛弹窗
+  const timeMap: Record<string, 'today' | '7d' | '1m' | '3m' | '6m' | '1y' | 'custom'> = {
+    today: 'today',
+    '7d': '7d', '1m': '1m', '3m': '3m', '6m': '6m', '1y': '1y', 'custom': 'custom',
+  };
+  if (trendTimeQuickKey.value && timeMap[trendTimeQuickKey.value]) {
+    convergeTimeRange.value = timeMap[trendTimeQuickKey.value]!;
+  } else if (trendDateRange.value && trendDateRange.value[0] && trendDateRange.value[1]) {
+    convergeTimeRange.value = 'custom';
+    convergeCustomRange.value = [formatDateStr(trendDateRange.value[0]), formatDateStr(trendDateRange.value[1])];
+  }
+
+  // 同步执行收敛分析，确保弹窗打开时数据已就绪
+  onConvergeAnalyze();
+
+  hitConvergeVisible.value = true;
+  nextTick(() => syncConvergePanelHeight());
+  // 等弹窗动画完成后再次同步
+  setTimeout(() => syncConvergePanelHeight(), 300);
+  // 将当前选中的收敛区块滚动到可见区域
+  nextTick(() => {
+    const activeBlock = document.querySelector('.hit-converge-block.is-active');
+    if (activeBlock) {
+      activeBlock.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  });
+}
+
+/** 收敛分析：基于策略配置 + 命中清单生成收敛结果 */
+function onConvergeAnalyze() {
+  if (!hitConvergeRowData.value) return;
+  // 兜底：若命中分析数据仍未加载，优先从缓存获取
+  if (!hitAnalysisData.value && hitConvergeRowData.value.id) {
+    hitAnalysisData.value = hitAnalysisCache.get(hitConvergeRowData.value.id) ?? generateHitAnalysisData(hitConvergeRowData.value);
+  }
+  if (!hitAnalysisData.value) return;
+  const row = hitConvergeRowData.value;
+  const hitData = hitAnalysisData.value;
+
+  // 使用收敛引擎计算
+  const config: ConvergeConfig = {
+    timeRange: convergeTimeRange.value,
+    mode: convergeMode.value,
+    mask: convergeMask.value,
+    ipRange: convergeIpRange.value || undefined,
+    addressThreshold: 24,
+    srcFormat: convergeSrcFormat.value,
+    dstFormat: convergeDstFormat.value,
+    portEnabled: convergePortChecked.value,
+    portMinHitThreshold: 3,
+  };
+
+  const result = generateConvergence(row, hitData, config);
+  const rates = result.hitRates;
+
+  convergeData.value = {
+    policyHitRate: rates.overallRate > 0 || rates.totalHitCount > 0 ? rates.overallRate : null,
+    policyHitCount: rates.totalHitCount,
+    srcHitRate: rates.src.rate,
+    srcHitCount: rates.src.hitDistinctCount,
+    dstHitRate: rates.dst.rate,
+    dstHitCount: rates.dst.hitDistinctCount,
+    dstPortHitRate: rates.port.rate,
+    dstPortHitCount: rates.port.hitDistinctCount,
+    beforeSrcIp: result.beforeSrcIp,
+    beforeDstIp: result.beforeDstIp,
+    beforeDstPort: result.beforeDstPort,
+    convergedPolicy: result.convergedPolicy,
+    convergedSrcIp: result.convergedSrcIp,
+    convergedDstIp: result.convergedDstIp,
+    convergedDstPort: result.convergedDstPort,
+    grandTotal: rates.totalHitCount,
+    convergeSuggestion: result.convergeSuggestion,
+    srcDimension: result.srcDimension,
+    dstDimension: result.dstDimension,
+    portDimension: result.portDimension,
+  };
+  // 初始化可编辑对象名称、地址、引用对象
+  if (result.srcDimension) {
+    convergeSrcObjectName.value = result.srcDimension.defaultObjectName;
+    const srcIps = result.srcDimension.newObjectAddressIps;
+    convergeSrcNewAddr.value = convergeSrcFormat.value === 'mask' && srcIps.length > 0
+      ? compactIpMask(srcIps)
+      : srcIps.join(',') || '—';
+    convergeSrcRefObjects.value = [...result.srcDimension.referencedObjectNames];
+    convergeSrcAvailableObjects.value = [...result.srcDimension.availableObjectNames];
+  }
+  if (result.dstDimension) {
+    convergeDstObjectName.value = result.dstDimension.defaultObjectName;
+    const dstIps = result.dstDimension.newObjectAddressIps;
+    convergeDstNewAddr.value = convergeDstFormat.value === 'mask' && dstIps.length > 0
+      ? compactIpMask(dstIps)
+      : dstIps.join(',') || '—';
+    convergeDstRefObjects.value = [...result.dstDimension.referencedObjectNames];
+    convergeDstAvailableObjects.value = [...result.dstDimension.availableObjectNames];
+  }
+  if (result.portDimension) {
+    convergePortObjectName.value = result.portDimension.defaultObjectName;
+    convergePortNewAddr.value = result.portDimension.newObjectAddress;
+    convergePortRefObjects.value = [...result.portDimension.referencedObjectNames];
+    convergePortAvailableObjects.value = [...result.portDimension.availableObjectNames];
+  }
+  // 保底：如果端口可用对象为空，从原始配置行数据中提取服务对象
+  if (convergePortAvailableObjects.value.length === 0 && row.service) {
+    const svcDetails = (row as any).serviceObjectDetails as Record<string, string[]> | undefined;
+    if (svcDetails) {
+      convergePortAvailableObjects.value = Object.keys(svcDetails);
+      // 同时将全命中服务对象加入引用
+      if (convergePortRefObjects.value.length === 0) {
+        const hitPorts = (convergeData.value?.convergedDstPort || '').split(',').map(s => s.trim());
+        for (const objName of convergePortAvailableObjects.value) {
+          const ports = svcDetails[objName] || [];
+          const allHit = ports.every(p => {
+            const portOnly = p.replace(/^(TCP|UDP|ICMP)_/i, '');
+            return hitPorts.includes(portOnly) || hitPorts.includes(p);
+          });
+          if (allHit) convergePortRefObjects.value.push(objName);
+        }
+      }
+    }
+  }
+
+  // ====== v4.0: 构建逐行收敛数据 ======
+  const suffix = CONVERGE_SUFFIX;
+  // 源IP逐行数据
+  if (result.srcDimension) {
+    const dim = result.srcDimension;
+    const rows: ConvergeRowData[] = [];
+    // 非对象聚合行
+    if (dim.nonObjectItem) {
+      const ni = dim.nonObjectItem;
+      const defaultAction = getDefaultConvergeAction(false, ni.hitStatus);
+      const objName = computeObjectName(defaultAction, false, ni.originalValue, ni.hitValues, suffix);
+      const convVal = computeConvergedValue(defaultAction, false, ni.originalValue, ni.hitValues);
+      rows.push({
+        originalValue: ni.originalValue,
+        isObject: false,
+        unhitValues: ni.unhitValues || [],
+        hitValues: ni.hitValues,
+        hitStatus: ni.hitStatus,
+        convergeAction: defaultAction,
+        availableActions: computeAvailableActions(false, ni.hitStatus),
+        newObjectName: objName.name,
+        objectNameEditable: objName.editable,
+        convergedValue: convVal.value,
+        convergedValueEditable: convVal.editable,
+      });
+    }
+    // 对象行
+    for (const item of dim.items) {
+      const defaultAction = getDefaultConvergeAction(true, item.hitStatus);
+      const objName = computeObjectName(defaultAction, true, item.originalValue, item.hitValues, suffix);
+      const convVal = computeConvergedValue(defaultAction, true, item.originalValue, item.hitValues);
+      rows.push({
+        originalValue: item.originalValue,
+        isObject: true,
+        unhitValues: item.unhitValues || [],
+        hitValues: item.hitValues,
+        hitStatus: item.hitStatus,
+        convergeAction: defaultAction,
+        availableActions: computeAvailableActions(true, item.hitStatus),
+        newObjectName: objName.name,
+        objectNameEditable: objName.editable,
+        convergedValue: convVal.value,
+        convergedValueEditable: convVal.editable,
+      });
+    }
+    // 排序：部分命中 > 整体命中 > 未命中
+    const sortW = { partial: 0, full: 1, none: 2 } as Record<string, number>;
+    rows.sort((a, b) => (sortW[a.hitStatus] ?? 0) - (sortW[b.hitStatus] ?? 0));
+    convergeSrcRows.value = rows;
+  } else {
+    convergeSrcRows.value = [];
+  }
+  // 目的IP逐行数据
+  if (result.dstDimension) {
+    const dim = result.dstDimension;
+    const rows: ConvergeRowData[] = [];
+    if (dim.nonObjectItem) {
+      const ni = dim.nonObjectItem;
+      const defaultAction = getDefaultConvergeAction(false, ni.hitStatus);
+      const objName = computeObjectName(defaultAction, false, ni.originalValue, ni.hitValues, suffix);
+      const convVal = computeConvergedValue(defaultAction, false, ni.originalValue, ni.hitValues);
+      rows.push({
+        originalValue: ni.originalValue,
+        isObject: false,
+        unhitValues: ni.unhitValues || [],
+        hitValues: ni.hitValues,
+        hitStatus: ni.hitStatus,
+        convergeAction: defaultAction,
+        availableActions: computeAvailableActions(false, ni.hitStatus),
+        newObjectName: objName.name,
+        objectNameEditable: objName.editable,
+        convergedValue: convVal.value,
+        convergedValueEditable: convVal.editable,
+      });
+    }
+    for (const item of dim.items) {
+      const defaultAction = getDefaultConvergeAction(true, item.hitStatus);
+      const objName = computeObjectName(defaultAction, true, item.originalValue, item.hitValues, suffix);
+      const convVal = computeConvergedValue(defaultAction, true, item.originalValue, item.hitValues);
+      rows.push({
+        originalValue: item.originalValue,
+        isObject: true,
+        unhitValues: item.unhitValues || [],
+        hitValues: item.hitValues,
+        hitStatus: item.hitStatus,
+        convergeAction: defaultAction,
+        availableActions: computeAvailableActions(true, item.hitStatus),
+        newObjectName: objName.name,
+        objectNameEditable: objName.editable,
+        convergedValue: convVal.value,
+        convergedValueEditable: convVal.editable,
+      });
+    }
+    const sortW = { partial: 0, full: 1, none: 2 } as Record<string, number>;
+    rows.sort((a, b) => (sortW[a.hitStatus] ?? 0) - (sortW[b.hitStatus] ?? 0));
+    convergeDstRows.value = rows;
+  } else {
+    convergeDstRows.value = [];
+  }
+  // 目的端口逐行数据
+  // v4.0: 即使 portDimension 无数据（如 portEnabled=false），也尝试从策略原始端口配置构建行
+  if (result.portDimension) {
+    const dim = result.portDimension;
+    const rows: ConvergeRowData[] = [];
+    if (dim.nonObjectItem) {
+      const ni = dim.nonObjectItem;
+      const defaultAction = getDefaultConvergeAction(false, ni.hitStatus);
+      const objName = computeObjectName(defaultAction, false, ni.originalValue, ni.hitValues, suffix);
+      const convVal = computeConvergedValue(defaultAction, false, ni.originalValue, ni.hitValues);
+      rows.push({
+        originalValue: ni.originalValue,
+        isObject: false,
+        unhitValues: ni.unhitValues || [],
+        hitValues: ni.hitValues,
+        hitStatus: ni.hitStatus,
+        convergeAction: defaultAction,
+        availableActions: computeAvailableActions(false, ni.hitStatus),
+        newObjectName: objName.name,
+        objectNameEditable: objName.editable,
+        convergedValue: convVal.value,
+        convergedValueEditable: convVal.editable,
+      });
+    }
+    for (const item of dim.items) {
+      const defaultAction = getDefaultConvergeAction(true, item.hitStatus);
+      const objName = computeObjectName(defaultAction, true, item.originalValue, item.hitValues, suffix);
+      const convVal = computeConvergedValue(defaultAction, true, item.originalValue, item.hitValues);
+      rows.push({
+        originalValue: item.originalValue,
+        isObject: true,
+        unhitValues: item.unhitValues || [],
+        hitValues: item.hitValues,
+        hitStatus: item.hitStatus,
+        convergeAction: defaultAction,
+        availableActions: computeAvailableActions(true, item.hitStatus),
+        newObjectName: objName.name,
+        objectNameEditable: objName.editable,
+        convergedValue: convVal.value,
+        convergedValueEditable: convVal.editable,
+      });
+    }
+    // v4.0 保底：若引擎未生成端口行数据（如 portEnabled=false），从策略原始端口配置构建基础行
+    if (rows.length === 0 && row.service && row.service.length > 0) {
+      const svcDetails = (row as any).serviceObjectDetails as Record<string, string[]> | undefined;
+      for (const svc of row.service) {
+        const isObj = !!(svcDetails && svcDetails[svc]);
+        const hitStatus: 'full' | 'partial' | 'none' = convergePortChecked.value ? 'none' : 'none';
+        rows.push({
+          originalValue: svc,
+          isObject: isObj,
+          unhitValues: isObj && svcDetails ? (svcDetails[svc] || []) : [svc],
+          hitValues: [],
+          hitStatus,
+          convergeAction: 'noConverge',
+          availableActions: ['noConverge'],
+          newObjectName: '',
+          objectNameEditable: false,
+          convergedValue: '',
+          convergedValueEditable: false,
+        });
+      }
+    }
+    const sortW = { partial: 0, full: 1, none: 2 } as Record<string, number>;
+    rows.sort((a, b) => (sortW[a.hitStatus] ?? 0) - (sortW[b.hitStatus] ?? 0));
+    convergePortRows.value = rows;
+  } else {
+    convergePortRows.value = [];
+  }
+
+  convergeAnalyzed.value = true;
+  generateConvergeCommand();
+  // 同步左右面板高度
+  nextTick(() => syncConvergePanelHeight());
+  setTimeout(() => syncConvergePanelHeight(), 200);
+}
+
+function syncConvergePanelHeight() {
+  const right = document.querySelector<HTMLElement>('.hit-converge-right');
+  const left = document.querySelector<HTMLElement>('.hit-converge-left');
+  if (!right || !left) return;
+  left.style.removeProperty('height');
+  right.style.removeProperty('height');
+  requestAnimationFrame(() => {
+    const targetH = Math.max(right.offsetHeight, left.offsetHeight, left.scrollHeight);
+    left.style.setProperty('height', targetH + 'px', 'important');
+    right.style.setProperty('height', targetH + 'px', 'important');
+  });
+}
+
+/** 选中某个收敛模块（点击各区块的「收敛xxx」按钮） */
+/** 确定收敛：根据勾选项生成组合收敛命令 */
+/** 生成收敛配置命令 */
+function generateConvergeCommand() {
+  if (!hitConvergeRowData.value) return;
+  const row = hitConvergeRowData.value;
+  const tab = activeConvergeTab.value;
+  const timeLabel: Record<string, string> = { '7d': '最近7天', '1m': '最近1个月', '3m': '最近3个月', '6m': '最近6个月', '1y': '最近1年', custom: '自定义' };
+  const modeLabel = convergeMode.value === 'addHit' ? '新增策略' : '修改策略';
+  const isAdd = convergeMode.value === 'addHit';
+  const ruleName = convergePolicyName.value.trim() || `${row.name}${CONVERGE_SUFFIX}`;
+
+  let cmd = `# ${tab === 'policy' ? '策略' : tab === 'srcIp' ? '源IP' : tab === 'dstIp' ? '目的IP' : '目的端口'}收敛配置命令\n`;
+  cmd += `# 策略: ${row.name} (${row.id})\n`;
+  cmd += `# rule name: ${ruleName}\n`;
+  cmd += `# 采集时间范围: ${timeLabel[convergeTimeRange.value]}`;
+  if (convergeTimeRange.value === 'custom' && convergeCustomRange.value) {
+    cmd += ` (${convergeCustomRange.value[0]} ~ ${convergeCustomRange.value[1]})`;
+  }
+  cmd += `\n# 收敛方式: ${modeLabel}\n\n`;
+
+  // ====== v4.0: 基于逐行收敛数据生成命令 ======
+  const buildDimensionCmd = (dimRows: ConvergeRowData[], dimName: string, format: string) => {
+    let dimCmd = '';
+    let hasAnyAction = false;
+    // IP格式辅助：按掩码时转为CIDR格式
+    const fmtIp = (raw: string) => {
+      if (!raw || raw === '—') return raw;
+      const ips = raw.split(',').map(s => s.trim()).filter(Boolean);
+      return format === 'mask' ? compactIpMask(ips) : ips.join(',');
+    };
+
+    for (const r of dimRows) {
+      const action = r.convergeAction;
+
+      // 跳过无需操作的行
+      if (action === 'noConverge' || action === 'keepIp' || action === 'keepObject') {
+        if (action === 'keepObject' && r.isObject && r.hitStatus === 'full') {
+          dimCmd += `# 保持对象「${r.originalValue}」不变（全部命中，引用原始对象）\n`;
+          dimCmd += `converge ${dimName} keep-object --policy-id ${row.id} --object "${r.originalValue}"\n\n`;
+          hasAnyAction = true;
+        }
+        continue;
+      }
+
+      if (isAdd) {
+        // 新增策略模式
+        switch (action) {
+          case 'addHitObject': {
+            const name = r.newObjectName || (r.originalValue + CONVERGE_SUFFIX);
+            const ip = r.convergedValue || r.hitValues.join(',');
+            dimCmd += `# 新增命中${dimName.includes('port') ? '端口' : 'IP'}对象: ${name}\n`;
+            dimCmd += `converge ${dimName} add-object --policy-id ${row.id} --name "${name}" --${dimName.includes('port') ? 'ports' : 'ips'} "${ip}" --format ${format}\n\n`;
+            hasAnyAction = true;
+            break;
+          }
+          case 'trimIpUnhit': {
+            const name = r.newObjectName || '';
+            const ip = r.convergedValue || r.hitValues.join(',');
+            dimCmd += `# 去掉未命中${dimName.includes('port') ? '端口' : 'IP'}，保留命中: ${name || '(聚合)'}\n`;
+            dimCmd += `converge ${dimName} trim-unhit --policy-id ${row.id} --${dimName.includes('port') ? 'ports' : 'ips'} "${ip}" --format ${format}`;
+            if (name) dimCmd += ` --name "${name}"`;
+            dimCmd += `\n\n`;
+            hasAnyAction = true;
+            break;
+          }
+          case 'removeObject': {
+            dimCmd += `# 从策略移除对象「${r.originalValue}」\n`;
+            dimCmd += `converge ${dimName} remove-object --policy-id ${row.id} --object "${r.originalValue}"\n\n`;
+            hasAnyAction = true;
+            break;
+          }
+          case 'trimObjectUnhit': {
+            dimCmd += `# 去掉对象「${r.originalValue}」中未命中${dimName.includes('port') ? '端口' : 'IP'}\n`;
+            dimCmd += `converge ${dimName} trim-object-unhit --policy-id ${row.id} --object "${r.originalValue}"\n\n`;
+            hasAnyAction = true;
+            break;
+          }
+        }
+      } else {
+        // 修改策略模式
+        switch (action) {
+          case 'addHitObject': {
+            const name = r.newObjectName || (r.originalValue + CONVERGE_SUFFIX);
+            const ip = fmtIp(r.convergedValue || r.hitValues.join(','));
+            dimCmd += `# 新增命中${dimName.includes('port') ? '端口' : 'IP'}对象: ${name}（保留命中部分）\n`;
+            dimCmd += `converge ${dimName} add-object --policy-id ${row.id} --name "${name}" --${dimName.includes('port') ? 'ports' : 'ips'} "${ip}" --format ${format}\n\n`;
+            hasAnyAction = true;
+            break;
+          }
+          case 'trimIpUnhit': {
+            const ip = fmtIp(r.convergedValue || r.hitValues.join(','));
+            const unhit = r.unhitValues.join(',');
+            dimCmd += `# 删除未命中${dimName.includes('port') ? '端口' : 'IP'}: ${unhit}\n`;
+            dimCmd += `# 保留命中: ${ip}\n`;
+            dimCmd += `converge ${dimName} delete-unhit --policy-id ${row.id} --unhit "${unhit}" --keep "${ip}" --format ${format}\n\n`;
+            hasAnyAction = true;
+            break;
+          }
+          case 'removeObject': {
+            dimCmd += `# 从策略移除对象「${r.originalValue}」（全部未命中）\n`;
+            dimCmd += `converge ${dimName} remove-object --policy-id ${row.id} --object "${r.originalValue}"\n\n`;
+            hasAnyAction = true;
+            break;
+          }
+          case 'trimObjectUnhit': {
+            const unhit = r.unhitValues.join(',');
+            dimCmd += `# 删除对象「${r.originalValue}」中未命中部分: ${unhit}\n`;
+            dimCmd += `converge ${dimName} delete-object-unhit --policy-id ${row.id} --object "${r.originalValue}" --unhit "${unhit}"\n\n`;
+            hasAnyAction = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!hasAnyAction) {
+      dimCmd += `# ${dimName}维度：无需操作\n\n`;
+    }
+    return dimCmd;
+  };
+
+  if (tab === 'policy') {
+    // 综合命令：汇总各维度
+    cmd += `# === 源IP收敛 ===\n`;
+    cmd += buildDimensionCmd(convergeSrcRows.value, 'source-ip', convergeSrcFormat.value);
+    cmd += `# === 目的IP收敛 ===\n`;
+    cmd += buildDimensionCmd(convergeDstRows.value, 'dest-ip', convergeDstFormat.value);
+    cmd += `# === 目的端口收敛 ===\n`;
+    cmd += buildDimensionCmd(convergePortRows.value, 'dest-port', convergePortChecked.value ? 'mask' : 'none');
+  } else if (tab === 'srcIp') {
+    cmd += buildDimensionCmd(convergeSrcRows.value, 'source-ip', convergeSrcFormat.value);
+  } else if (tab === 'dstIp') {
+    cmd += buildDimensionCmd(convergeDstRows.value, 'dest-ip', convergeDstFormat.value);
+  } else {
+    cmd += buildDimensionCmd(convergePortRows.value, 'dest-port', convergePortChecked.value ? 'mask' : 'none');
+  }
+
+  cmd += `\n`;
+  // rule name 继承收敛策略名称，统一注入到每条 converge 命令
+  cmd = cmd.replace(/--policy-id\s+\S+/g, (m) => `${m} --rule-name "${ruleName}"`);
+  convergeCommand.value = cmd;
+}
+
+/** 复制收敛命令 */
+async function onCopyConvergeCmd() {
+  try {
+    await navigator.clipboard.writeText(convergeCommand.value);
+    ElMessage.success('命令已复制');
+  } catch {
+    ElMessage.error('复制失败');
+  }
+}
+
+/** 下载收敛命令 */
+function onDownloadConvergeCmd() {
+  const blob = new Blob([convergeCommand.value], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `converge-cmd-${hitConvergeRowData.value?.id ?? 'cmd'}.txt`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+const newChangeStore = useNewChangeOpenManageStore();
+const router = useRouter();
+
+/** 工单下发：收敛动作针对单条策略，创建策略收敛工单并进入审批流程 */
+function onTicketDispatch() {
+  const row = hitConvergeRowData.value;
+  if (!row) {
+    ElMessage.warning('缺少策略信息');
+    return;
+  }
+  const isAdd = convergeMode.value === 'addHit';
+  const result = newChangeStore.createSourceWorkOrder({
+    inputText: `策略收敛-${row.name}`,
+    source: '策略收敛',
+    actionBig: isAdd ? '新增' : '编辑',
+    actionSmall: isAdd ? '收敛策略新增' : '收敛策略修改',
+    objectType: '策略',
+    objectName: row.name,
+    remark: row.remark || '',
+    session: {
+      sourceIp: row.srcIp?.[0] ?? '',
+      destIp: row.dstIp?.[0] ?? '',
+      port: row.service?.[0] ?? '',
+      protocol: 'TCP',
+    },
+    targetDevices: [{
+      id: `ext-${row.id}`,
+      source: '路径计算',
+      deviceName: row.deviceName || '—',
+      deviceIp: row.deviceIp || '',
+      kind: 'firewall',
+      needOpen: true,
+      policyName: row.name,
+      policyId: row.id,
+      srcIp: (row.srcIp ?? []).join(','),
+      srcObject: row.srcZone,
+      dstIp: (row.dstIp ?? []).join(','),
+      dstObject: row.dstZone,
+      service: (row.service ?? []).join(','),
+      serviceObject: '',
+      action: row.action === 'deny' ? '拒绝' : '允许',
+      validUntil: '',
+      openMethod: '策略下发',
+      abnormal: '',
+      execStatusTag: '',
+      execStatusTime: '',
+      verifyNeedManual: false,
+      verifyManualOk: false,
+      verifyBlockIssuance: false,
+      verifyHint: '',
+      errorInfo: '',
+      pathIds: [],
+      remark: row.remark || '',
+    }],
+  });
+  if (!result.ok) {
+    ElMessage.warning(result.reason);
+    return;
+  }
+  ElMessage.success('已生成策略收敛工单，进入审批流程');
+  void router.push('/new-change/open-approval');
+}
+
+/** 直接下发 */
+async function onDirectDispatch() {
+  if (!convergeCommand.value.trim()) {
+    ElMessage.warning('请先生成收敛配置命令');
+    return;
+  }
+  isDispatching.value = true;
+  // 模拟下发延迟
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  isDispatching.value = false;
+  ElMessage.success('下发成功');
+  hitConvergeVisible.value = false;
+}
+/** 下载报告勾选项 key */
+type ReportDownloadKey = 'srcIp' | 'dstIp' | 'dstPort' | 'policy';
+
+/** 下载报告弹窗可见 */
+const reportDownloadVisible = ref(false);
+/** 已勾选的下载内容（多选） */
+const reportDownloadKeys = ref<ReportDownloadKey[]>([]);
+/** 下载报告弹窗时间范围（value-format 字符串，默认回显外层选中时间） */
+const reportTimeRange = ref<[string, string] | null>(null);
+/** 下载报告弹窗排序字段（默认最近命中时间） */
+const reportSortField = ref<HitSortField>('lastHitTime');
+/** 报告导出中 */
+const reportDownloading = ref(false);
+/** 下载内容选项：与命中分析弹窗区块一一对应 */
+const reportDownloadOptions: Array<{ key: ReportDownloadKey; label: string; sheetName: string }> = [
+  { key: 'srcIp', label: '源IP命中信息', sheetName: '源IP命中信息' },
+  { key: 'dstIp', label: '目的IP命中信息', sheetName: '目的IP命中信息' },
+  { key: 'dstPort', label: '目的端口命中信息', sheetName: '目的端口命中信息' },
+  { key: 'policy', label: '策略命中信息', sheetName: '策略命中信息' },
+];
+
+/** xlsx 模块按需加载 */
+let xlsxModulePromise: Promise<typeof import('xlsx')> | null = null;
+function loadXlsx() {
+  if (!xlsxModulePromise) xlsxModulePromise = import('xlsx');
+  return xlsxModulePromise;
+}
+
+/** 资产 store（下载报告 IP 画像字段取值） */
+const assetStore = useAssetInventoryStore();
+
+/** 下载报告 IP 画像字段（资产名称与资产组） */
+interface IpPortraitRow {
+  asset: string;
+  assetGroup: string;
+}
+
+/** 解析单 IP 的画像字段（口径与 IP 画像浮窗一致；支持 IP:端口 自动剥端口） */
+function ipPortraitOf(ip: string): IpPortraitRow {
+  const single = extractSingleIps(ip)[0] ?? ip;
+  const asset = assetStore.matchIp(single);
+  const enr = assetStore.getEnrichment(single);
+  return {
+    asset: enr?.assetName ?? asset?.name ?? '',
+    assetGroup: enr?.assetGroup ?? asset?.assetGroup ?? '',
+  };
+}
+
+/** 时间字符串补齐秒（"YYYY-MM-DD HH:mm" -> "YYYY-MM-DD HH:mm:00"），保证字典序可比较 */
+function padTimeStr(t: string): string {
+  return t.length === 16 ? `${t}:00` : t;
+}
+
+/** 判断时间是否落在 [start, end] 区间（含边界，字典序比较） */
+function timeInRange(t: string, start: string, end: string): boolean {
+  const tt = padTimeStr(t);
+  return tt >= padTimeStr(start) && tt <= padTimeStr(end);
+}
+
+/** 按所选时间段过滤命中分析数据：排行按最近命中时间，访问记录按时间交集 */
+function filterHitAnalysisByRange(data: HitAnalysisData, start: string, end: string): HitAnalysisData {
+  if (!start || !end) return data;
+  return {
+    ...data,
+    srcIpHits: data.srcIpHits.filter((i) => timeInRange(i.lastHitTime, start, end)),
+    dstIpHits: data.dstIpHits.filter((i) => timeInRange(i.lastHitTime, start, end)),
+    dstPortHits: data.dstPortHits.filter((i) => timeInRange(i.lastHitTime, start, end)),
+    accessList: data.accessList.filter((r) => padTimeStr(r.firstTime) <= padTimeStr(end) && padTimeStr(r.lastTime) >= padTimeStr(start)),
+  };
+}
+
+/** 打开下载报告弹窗：默认全选，时间范围回显外层选中时间 */
+function openReportDownloadDialog() {
+  if (!hitAnalysisRowData.value || !hitAnalysisData.value) {
+    ElMessage.warning('暂无可下载的报告数据');
+    return;
+  }
+  reportDownloadKeys.value = reportDownloadOptions.map((o) => o.key);
+  reportTimeRange.value =
+    trendTimeStart.value && trendTimeEnd.value ? [trendTimeStart.value, trendTimeEnd.value] : null;
+  reportSortField.value = 'lastHitTime';
+  reportDownloadVisible.value = true;
+}
+
+/** 构建单个 sheet 的行数据（含表头；空数据补一行「暂无数据」） */
+function buildReportSheetRows(key: ReportDownloadKey, data: HitAnalysisData): (string | number)[][] {
+  const emptyRow = (width: number): (string | number)[] => ['暂无数据', ...Array(width - 1).fill('')];
+  switch (key) {
+    case 'srcIp': {
+      const header = ['序号', '源IP', '命中次数', '最近命中时间', '源IP资产', '源IP所属项目'];
+      const body = data.srcIpHits.map((i, idx) => {
+        const src = ipPortraitOf(i.name);
+        return [
+          idx + 1, i.name, i.hitCount, i.lastHitTime,
+          src.asset, src.assetGroup,
+        ];
+      });
+      return [header, ...(body.length > 0 ? body : [emptyRow(header.length)])];
+    }
+    case 'dstIp': {
+      const header = ['序号', '目的IP', '命中次数', '最近命中时间', '目的IP资产', '目的IP所属项目'];
+      const body = data.dstIpHits.map((i, idx) => {
+        const dst = ipPortraitOf(i.name);
+        return [
+          idx + 1, i.name, i.hitCount, i.lastHitTime,
+          dst.asset, dst.assetGroup,
+        ];
+      });
+      return [header, ...(body.length > 0 ? body : [emptyRow(header.length)])];
+    }
+    case 'dstPort': {
+      const header = ['序号', '目的端口', '命中次数', '最近命中时间'];
+      const body = data.dstPortHits.map((i, idx) => [idx + 1, i.name, i.hitCount, i.lastHitTime]);
+      return [header, ...(body.length > 0 ? body : [emptyRow(header.length)])];
+    }
+    case 'policy': {
+      const header = [
+        '序号', '源IP', '目的IP', '端口', '协议', 'snat', 'dnat', '首次命中时间', '最后命中时间', '命中次数',
+        '源IP资产', '源IP所属项目', '目的IP资产', '目的IP所属项目', 'snat资产', 'snat所属项目', 'dnat资产', 'dnat所属项目',
+      ];
+      const body = data.accessList.map((r, idx) => {
+        const base = [idx + 1, r.srcIp, r.dstIp, r.dstPort, r.protocol, r.natSrcIp, r.transformDest, r.firstTime, r.lastTime, r.count];
+        const src = ipPortraitOf(r.srcIp);
+        const dst = ipPortraitOf(r.dstIp);
+        const snat = ipPortraitOf(r.natSrcIp);
+        const dnat = ipPortraitOf(r.transformDest);
+        return [
+          ...base,
+          src.asset, src.assetGroup, dst.asset, dst.assetGroup, snat.asset, snat.assetGroup, dnat.asset, dnat.assetGroup,
+        ];
+      });
+      return [header, ...(body.length > 0 ? body : [emptyRow(header.length)])];
+    }
+  }
+}
+
+/** 确认下载：按勾选项与所选时间段生成单个 xlsx，每个勾选项一个 sheet */
+async function confirmReportDownload() {
+  const row = hitAnalysisRowData.value;
+  const data = hitAnalysisData.value;
+  if (!row || !data) return;
+  const selected = reportDownloadOptions.filter((o) => reportDownloadKeys.value.includes(o.key));
+  if (selected.length === 0) {
+    ElMessage.warning('请至少勾选一项下载内容');
+    return;
+  }
+  if (!reportTimeRange.value || !reportTimeRange.value[0] || !reportTimeRange.value[1]) {
+    ElMessage.warning('请选择时间范围');
+    return;
+  }
+  const [start, end] = reportTimeRange.value;
+  reportDownloading.value = true;
+  try {
+    const XLSX = await loadXlsx();
+    const wb = XLSX.utils.book_new();
+    const filtered = filterHitAnalysisByRange(data, start, end);
+    // 按所选排序字段对导出数据排序（最近命中时间 / 命中次数）
+    const sorted: HitAnalysisData = {
+      ...filtered,
+      srcIpHits: sortHitStatItems(filtered.srcIpHits, reportSortField.value),
+      dstIpHits: sortHitStatItems(filtered.dstIpHits, reportSortField.value),
+      dstPortHits: sortHitStatItems(filtered.dstPortHits, reportSortField.value),
+      accessList: sortAccessList(filtered.accessList, reportSortField.value),
+    };
+    // 预取导出涉及的 IP 画像数据，保证画像列有值
+    const portraitIps = new Set<string>();
+    for (const opt of selected) {
+      if (opt.key === 'srcIp') sorted.srcIpHits.forEach((i) => portraitIps.add(i.name));
+      else if (opt.key === 'dstIp') sorted.dstIpHits.forEach((i) => portraitIps.add(i.name));
+      else if (opt.key === 'policy') {
+        sorted.accessList.forEach((r) => {
+          portraitIps.add(r.srcIp);
+          portraitIps.add(r.dstIp);
+        });
+      }
+    }
+    await assetStore.fetchEnrichments([...portraitIps]);
+    for (const opt of selected) {
+      const ws = XLSX.utils.aoa_to_sheet(buildReportSheetRows(opt.key, sorted));
+      XLSX.utils.book_append_sheet(wb, ws, opt.sheetName);
+    }
+    const startDate = start.slice(0, 10);
+    const endDate = end.slice(0, 10);
+    const range = startDate !== endDate ? `${startDate}~${endDate}` : startDate;
+    const safeName = (row.name ?? row.id ?? '命中分析报告').replace(/[\\/:*?"<>|]/g, '_');
+    XLSX.writeFile(wb, `${safeName}-命中分析报告-${range}.xlsx`);
+    reportDownloadVisible.value = false;
+    ElMessage.success('报告已下载');
+  } catch {
+    ElMessage.error('报告下载失败，请重试');
+  } finally {
+    reportDownloading.value = false;
+  }
+}
+
+/** 图表实例 */
+let trendChartInstance: echarts.ECharts | null = null;
+let srcPieChartInstance: echarts.ECharts | null = null;
+let dstPieChartInstance: echarts.ECharts | null = null;
+let portPieChartInstance: echarts.ECharts | null = null;
+/** 饼图展开/收起状态（源IP / 目的IP / 目的端口） */
+const srcPieExpanded = ref(true);
+const dstPieExpanded = ref(true);
+const portPieExpanded = ref(true);
+/** 饼图前10/后10切换（源IP / 目的IP / 目的端口） */
+const srcPieRange = ref<'top' | 'bottom'>('top');
+const dstPieRange = ref<'top' | 'bottom'>('top');
+const portPieRange = ref<'top' | 'bottom'>('top');
+
+watch(hitAnalysisVisible, (val) => {
+  if (val && hitAnalysisRowData.value) {
+    // 优先使用预计算的缓存数据，确保与列表一致
+    const rowId = hitAnalysisRowData.value.id;
+    hitAnalysisData.value = hitAnalysisCache.get(rowId) ?? generateHitAnalysisData(hitAnalysisRowData.value);
+    hitAnalysisSortField.value = 'lastHitTime';
+    applyTrendTimeQuick('7d');
+    nextTick(() => {
+      renderAllCharts();
+    });
+  } else {
+    hitAnalysisData.value = null;
+    reportDownloadVisible.value = false;
+    disposeAllCharts();
+  }
+});
+
+// 更新频率切换时重绘趋势图
+watch(updateFrequency, () => {
+  if (hitAnalysisVisible.value) renderTrendChart();
+});
+
+
+function formatTrendPointDate(d: Date): string {
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  const base = `${d.getFullYear()}-${mm}-${dd}`;
+  if (updateFrequency.value === '24h') return base;
+  if (updateFrequency.value === '30min') return `${base} ${hh}:${mi}`;
+  return `${base} ${hh}:00`;
+}
+
+/** 根据更新频率与所选时间范围生成趋势点（命中趋势 X 轴按刷新频率刻度） */
+function getTrendDataByRange(): HitTrendPoint[] {
+  const now = Date.now();
+  const startMs = trendTimeStart.value ? new Date(trendTimeStart.value.replace(' ', 'T')).getTime() : now - 7 * 86400000;
+  const endMs = trendTimeEnd.value ? new Date(trendTimeEnd.value.replace(' ', 'T')).getTime() : now;
+  const step = UPDATE_FREQUENCY_MS[updateFrequency.value] ?? 86400000;
+  const points: HitTrendPoint[] = [];
+  for (let t = startMs; t <= endMs; t += step) {
+    const d = new Date(t);
+    const rand = (n: number) => {
+      const x = Math.sin(t / 1000 + n * 7) * 10000;
+      return x - Math.floor(x);
+    };
+    points.push({
+      date: formatTrendPointDate(d),
+      count: Math.floor(rand(1) * 200) + 10,
+      policyRate: +(rand(2) * 20 + 45).toFixed(1),
+      srcRate: +(rand(3) * 20 + 40).toFixed(1),
+      dstRate: +(rand(4) * 20 + 38).toFixed(1),
+      portRate: +(rand(5) * 20 + 42).toFixed(1),
+      svcRate: +(rand(6) * 10 + 3).toFixed(1),
+    });
+  }
+  return points;
+}
+
+function renderTrendChart() {
+  if (!trendChartInstance) return;
+  const data = getTrendDataByRange();
+  const dates = data.map((d) => d.date.slice(5));
+  const colors = ['#4880F3', '#12E4CA', '#FFBE10', '#F35C3C', '#5F6E94', '#9466EF'];
+  trendChartInstance.setOption({
+    tooltip: { trigger: 'axis' },
+    legend: {
+      data: ['命中次数', '策略命中率', '源IP命中率', '目的IP命中率', '目的端口命中率'],
+      top: 0,
+      left: 'center',
+      textStyle: { fontSize: 10 },
+    },
+    grid: { left: 48, right: 48, top: 32, bottom: 28 },
+    xAxis: {
+      type: 'category',
+      data: dates,
+      axisLabel: { fontSize: 10, rotate: dates.length > 10 ? 45 : 0 },
+    },
+    yAxis: [
+      { type: 'value', name: '命中次数', minInterval: 1, nameTextStyle: { fontSize: 10 } },
+      { type: 'value', name: '命中率(%)', min: 0, max: 100, nameTextStyle: { fontSize: 10 }, splitLine: { show: false } },
+    ],
+    series: [
+      {
+        name: '命中次数',
+        type: 'bar',
+        data: data.map((d) => d.count),
+        itemStyle: { color: colors[0] },
+        barMaxWidth: 20,
+      },
+      { name: '策略命中率', type: 'line', yAxisIndex: 1, data: data.map((d) => d.policyRate), smooth: true, lineStyle: { color: colors[1], width: 2 }, itemStyle: { color: colors[1] } },
+      { name: '源IP命中率', type: 'line', yAxisIndex: 1, data: data.map((d) => d.srcRate), smooth: true, lineStyle: { color: colors[2], width: 2 }, itemStyle: { color: colors[2] } },
+      { name: '目的IP命中率', type: 'line', yAxisIndex: 1, data: data.map((d) => d.dstRate), smooth: true, lineStyle: { color: colors[3], width: 2 }, itemStyle: { color: colors[3] } },
+      { name: '目的端口命中率', type: 'line', yAxisIndex: 1, data: data.map((d) => d.portRate), smooth: true, lineStyle: { color: colors[4], width: 2 }, itemStyle: { color: colors[4] } },
+    ],
+  });
+}
+
+function renderPieChart(domId: string, items: HitStatItem[], range: 'top' | 'bottom' = 'top'): echarts.ECharts | null {
+  const dom = document.getElementById(domId);
+  if (!dom) return null;
+  const inst = echarts.init(dom);
+  const sorted = [...items].sort((a, b) => b.hitCount - a.hitCount);
+  const top = (range === 'top' ? sorted.slice(0, 10) : sorted.slice(-10)).map((i) => ({ name: i.name, value: i.hitCount }));
+  const restCount = (range === 'top' ? sorted.slice(10) : sorted.slice(0, -10)).reduce((sum, i) => sum + i.hitCount, 0);
+  if (restCount > 0) top.push({ name: '其他', value: restCount });
+  inst.setOption({
+    tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+    legend: { show: false },
+    series: [
+      {
+        type: 'pie',
+        radius: ['32%', '62%'],
+        center: ['50%', '50%'],
+        data: top,
+        label: { fontSize: 10, formatter: '{b}\n{d}%' },
+        itemStyle: { borderColor: '#fff', borderWidth: 1 },
+      },
+    ],
+  });
+  return inst;
+}
+
+function renderAllCharts() {
+  disposeAllCharts();
+
+  const trendDom = document.getElementById('hit-analysis-trend-chart');
+  if (trendDom) {
+    trendChartInstance = echarts.init(trendDom);
+    renderTrendChart();
+  }
+
+  const data = hitAnalysisData.value;
+  srcPieChartInstance = renderPieChart('hit-analysis-src-pie', data?.srcIpHits ?? [], srcPieRange.value);
+  dstPieChartInstance = renderPieChart('hit-analysis-dst-pie', data?.dstIpHits ?? [], dstPieRange.value);
+  portPieChartInstance = renderPieChart('hit-analysis-dst-port-pie', data?.dstPortHits ?? [], portPieRange.value);
+}
+
+function disposeAllCharts() {
+  if (trendChartInstance) { trendChartInstance.dispose(); trendChartInstance = null; }
+  if (srcPieChartInstance) { srcPieChartInstance.dispose(); srcPieChartInstance = null; }
+  if (dstPieChartInstance) { dstPieChartInstance.dispose(); dstPieChartInstance = null; }
+  if (portPieChartInstance) { portPieChartInstance.dispose(); portPieChartInstance = null; }
+}
+
+/** 按维度重渲染单个饼图（收起后 DOM 被移除，展开需重新初始化） */
+function renderPieInstance(kind: 'src' | 'dst' | 'port') {
+  const data = hitAnalysisData.value;
+  if (kind === 'src') {
+    if (srcPieChartInstance) { srcPieChartInstance.dispose(); srcPieChartInstance = null; }
+    srcPieChartInstance = renderPieChart('hit-analysis-src-pie', data?.srcIpHits ?? [], srcPieRange.value);
+  } else if (kind === 'dst') {
+    if (dstPieChartInstance) { dstPieChartInstance.dispose(); dstPieChartInstance = null; }
+    dstPieChartInstance = renderPieChart('hit-analysis-dst-pie', data?.dstIpHits ?? [], dstPieRange.value);
+  } else {
+    if (portPieChartInstance) { portPieChartInstance.dispose(); portPieChartInstance = null; }
+    portPieChartInstance = renderPieChart('hit-analysis-dst-port-pie', data?.dstPortHits ?? [], portPieRange.value);
+  }
+}
+
+// 饼图重新展开时 DOM 重新创建，需在 nextTick 后重绘图表
+watch(srcPieExpanded, (v) => { if (v) nextTick(() => renderPieInstance('src')); });
+watch(dstPieExpanded, (v) => { if (v) nextTick(() => renderPieInstance('dst')); });
+watch(portPieExpanded, (v) => { if (v) nextTick(() => renderPieInstance('port')); });
+// 前10/后10 切换时重绘饼图
+watch(srcPieRange, () => { if (srcPieExpanded.value) renderPieInstance('src'); });
+watch(dstPieRange, () => { if (dstPieExpanded.value) renderPieInstance('dst'); });
+watch(portPieRange, () => { if (portPieExpanded.value) renderPieInstance('port'); });
+
 // 初始加载
 loadCommonSearches();
 doSearch({ skipEmptyCheck: true });
 </script>
 
 <template>
+  <PageHeader variant="simple" title="命中分析">
+    <template #breadcrumb>
+      <nav class="ph-bc-default" aria-label="breadcrumb">
+        <a class="ph-bc-link">首页</a>
+        <span class="ph-bc-sep">/</span>
+        <a class="ph-bc-link">策略分析</a>
+        <span class="ph-bc-sep">/</span>
+        <span class="ph-bc-current">命中分析</span>
+      </nav>
+    </template>
+    <template #actions>
+      <ElDropdown trigger="click" @command="(cmd: string) => { if (cmd === 'hit-settings') hitSettingsVisible = true }">
+        <ElButton size="small">
+          页面管理<ElIcon style="margin-left:4px"><ArrowDown /></ElIcon>
+        </ElButton>
+        <template #dropdown>
+          <ElDropdownMenu>
+            <ElDropdownItem command="hit-settings">命中设置</ElDropdownItem>
+          </ElDropdownMenu>
+        </template>
+      </ElDropdown>
+      <PageHeaderDocIcon @click="openPageDoc" />
+    </template>
+  </PageHeader>
   <PageContent class="security-policy-page">
     <DeviceTreeLayoutShell
       class="security-policy-layout"
@@ -2887,11 +5134,128 @@ doSearch({ skipEmptyCheck: true });
       :tree-width="260"
     >
       <template #tree>
-        <DeviceTreeSingle v-model:selected-id="selectedDeviceId" title="防火墙设备" />
+        <DeviceTreeMultiple
+          v-model:selected-ids="selectedDeviceIds"
+          title="防火墙设备"
+          :groups="filteredDeviceGroups"
+          :visible-types="['firewall', 'other']"
+        >
+          <template #device-filter>
+            <ElDropdown
+              trigger="click"
+              @command="(val: string) => { deviceFilterMode = val as 'all' | 'hit-analysis'; selectedDeviceIds = []; }"
+            >
+              <span class="device-filter-trigger">
+                <ElIcon :size="16"><Operation /></ElIcon>
+              </span>
+              <template #dropdown>
+                <ElDropdownMenu>
+                  <ElDropdownItem command="hit-analysis">
+                    <span :class="{ 'filter-option-checked': deviceFilterMode === 'hit-analysis' }">
+                      <ElIcon v-if="deviceFilterMode === 'hit-analysis'" size="12"><CircleCheckFilled /></ElIcon>
+                      <span :class="{ 'filter-option-text': true, 'filter-option-text--checked': deviceFilterMode === 'hit-analysis' }">命中分析设备</span>
+                    </span>
+                  </ElDropdownItem>
+                  <ElDropdownItem command="all">
+                    <span :class="{ 'filter-option-checked': deviceFilterMode === 'all' }">
+                      <ElIcon v-if="deviceFilterMode === 'all'" size="12"><CircleCheckFilled /></ElIcon>
+                      <span :class="{ 'filter-option-text': true, 'filter-option-text--checked': deviceFilterMode === 'all' }">全部设备</span>
+                    </span>
+                  </ElDropdownItem>
+                </ElDropdownMenu>
+              </template>
+            </ElDropdown>
+          </template>
+        </DeviceTreeMultiple>
       </template>
 
       <!-- 右侧 -->
       <div class="right-panel">
+        <!-- 访问数据采集配置统计概览（多选/全选时展示聚合统计） -->
+        <div v-if="!selectedDeviceOverview && deviceCollectionStats" class="collection-overview">
+          <div class="collection-overview-stats">
+            <span class="collection-stat-item">
+              <span class="collection-entry" @click="() => gotoSyslogConfig()">syslog采集 {{ deviceCollectionStats.syslogAbnormal }}台</span>
+            </span>
+            <span class="collection-stat-divider" />
+            <span class="collection-stat-item">
+              <span class="collection-entry" @click="() => gotoDataCollectionConfig()">访问数据采集 {{ deviceCollectionStats.dataAbnormal }}台</span>
+            </span>
+            <span class="collection-stat-divider" />
+            <span class="collection-stat-item">
+              未配置采集设备<span :class="deviceCollectionStats.noConfig > 0 ? 'stat-num--warn' : 'stat-num--ok'">{{ deviceCollectionStats.noConfig }}</span>台
+            </span>
+          </div>
+          <div class="collection-overview-actions">
+            <ElTooltip content="更新命中率" placement="top">
+              <ElButton link class="collection-action-btn" @click="onUpdateHitRate">
+                <ElIcon><Refresh /></ElIcon>
+              </ElButton>
+            </ElTooltip>
+            <ElTooltip content="清空命中数据" placement="top">
+              <ElButton link class="collection-action-btn collection-action-btn--danger" @click="onClearHitData">
+                <ElIcon><RefreshRight /></ElIcon>
+              </ElButton>
+            </ElTooltip>
+            <ElTooltip content="重置命中次数" placement="top">
+              <ElButton link class="collection-action-btn collection-action-btn--danger" @click="onResetHitCount">
+                <ElIcon><Delete /></ElIcon>
+              </ElButton>
+            </ElTooltip>
+          </div>
+        </div>
+        <!-- 单选设备时展示该设备的采集概述 -->
+        <div v-else-if="selectedDeviceOverview" class="collection-overview">
+          <div class="collection-overview-stats">
+            <span
+              class="collection-stat-item"
+              :class="{ 'collection-stat-item--clickable': !selectedDeviceOverview.syslogClientIp || selectedDeviceOverview.syslogClientIp === '未配置' }"
+              @click="(!selectedDeviceOverview.syslogClientIp || selectedDeviceOverview.syslogClientIp === '未配置') && gotoSyslogConfig()"
+            >
+              <span class="collection-stat-label collection-stat-label--green">syslog采集：</span>
+              <span class="collection-stat-value" :class="{ 'stat-value--unconfig': !selectedDeviceOverview.syslogClientIp || selectedDeviceOverview.syslogClientIp === '未配置' }">{{ selectedDeviceOverview.syslogClientIp }}</span>
+            </span>
+            <span class="collection-stat-divider" />
+            <span
+              class="collection-stat-item"
+              :class="{ 'collection-stat-item--clickable': !selectedDeviceOverview.accessDataLink || selectedDeviceOverview.accessDataLink === '未配置' }"
+              @click="(!selectedDeviceOverview.accessDataLink || selectedDeviceOverview.accessDataLink === '未配置') && gotoDataCollectionConfig()"
+            >
+              <span class="collection-stat-label collection-stat-label--green">访问数据采集：</span>
+              <span class="collection-stat-value" :class="{ 'stat-value--unconfig': !selectedDeviceOverview.accessDataLink || selectedDeviceOverview.accessDataLink === '未配置' }">{{ selectedDeviceOverview.accessDataLink }}</span>
+            </span>
+            <span class="collection-stat-divider" />
+            <span class="collection-stat-item">
+              <span class="collection-stat-label">最近命中时间：</span>
+              <ElTag
+                v-if="selectedDeviceOverview.lastHitTimeDisplay"
+                :type="selectedDeviceOverview.lastHitTimeDisplay.isWarning ? 'danger' : undefined"
+                effect="plain"
+                size="small"
+              >{{ selectedDeviceOverview.lastHitTimeDisplay.text }}</ElTag>
+              <span v-else class="collection-stat-value">—</span>
+            </span>
+
+          </div>
+          <div class="collection-overview-device-name">{{ selectedDeviceOverview.deviceName }}</div>
+          <div class="collection-overview-actions">
+            <ElTooltip content="更新命中率" placement="top">
+              <ElButton link class="collection-action-btn" @click="onUpdateHitRate">
+                <ElIcon><Refresh /></ElIcon>
+              </ElButton>
+            </ElTooltip>
+            <ElTooltip content="清空命中数据" placement="top">
+              <ElButton link class="collection-action-btn collection-action-btn--danger" @click="onClearHitData">
+                <ElIcon><RefreshRight /></ElIcon>
+              </ElButton>
+            </ElTooltip>
+            <ElTooltip content="重置命中次数" placement="top">
+              <ElButton link class="collection-action-btn collection-action-btn--danger" @click="onResetHitCount">
+                <ElIcon><Delete /></ElIcon>
+              </ElButton>
+            </ElTooltip>
+          </div>
+        </div>
         <!-- 检索栏：搜索引擎风格；普通/高级明确切换 -->
         <div class="search-bar search-bar--engine">
           <div v-if="searchMode === 'normal'" class="search-normal-wrap">
@@ -2917,33 +5281,29 @@ doSearch({ skipEmptyCheck: true });
                     </ElButton>
                   </ElTooltip>
                 </div>
-                <div class="segmented-search-body">
-                  <template v-for="(def, idx) in normalSegmentFieldDefs" :key="def.key + '-' + idx">
-                    <span class="segmented-search__label">{{ def.label }}</span>
-                    <ElSelect
-                      v-if="def.options?.length"
-                      v-model="normalSegmentValues[idx]"
-                      class="segmented-search__select"
-                      :placeholder="def.placeholder"
-                    >
-                      <ElOption
-                        v-for="option in def.options"
-                        :key="option.value"
-                        :label="option.label"
-                        :value="option.value"
-                      />
-                    </ElSelect>
-                    <input
-                      v-else
-                      v-model="normalSegmentValues[idx]"
-                      type="text"
-                      class="segmented-search__input"
-                      :placeholder="def.placeholder"
-                      :aria-label="def.label"
-                      @keydown="onSearchKeydown"
-                    />
+                <ElAutocomplete
+                  ref="suggestAutocompleteRef"
+                  v-model="normalSearchText"
+                  :fetch-suggestions="suggestFetch"
+                  :trigger-on-focus="false"
+                  :highlight-first-item="false"
+                  :debounce="150"
+                  value-key="value"
+                  clearable
+                  class="normal-text-search"
+                  popper-class="keyword-suggest-popper"
+                  placeholder="输入关键字模糊检索，支持名称、IP、端口、动作等"
+                  @select="onSuggestSelect"
+                  @keydown.enter="onSuggestEnter"
+                >
+                  <template #default="{ item }">
+                    <div class="keyword-suggest-item">
+                      <span class="keyword-suggest-item__field">【{{ item.label }}】</span>
+                      <span class="keyword-suggest-item__name">{{ item.name }}</span>
+                      <span class="keyword-suggest-item__value" v-html="highlightMatch(item.value, normalSearchText)" />
+                    </div>
                   </template>
-                </div>
+                </ElAutocomplete>
                 <div class="segmented-search__suffix search-suffix search-suffix--compact">
                   <ElTooltip content="清空条件">
                     <span class="search-reset-btn" role="button" tabindex="0" @click="resetSearch">
@@ -2965,101 +5325,8 @@ doSearch({ skipEmptyCheck: true });
                   </span>
                 </div>
               </div>
-              <button
-                v-show="false"
-                type="button"
-                class="more-search-link more-search-link--icon-only"
-                aria-label="更多检索条件"
-                title="更多检索条件"
-                @click="openMoreSearchDialog"
-              >
-                <ElIcon class="more-search-link__icon"><MoreFilled /></ElIcon>
-              </button>
             </div>
-            <div v-if="searchMode === 'normal'" class="search-meta-row search-meta-row--tiled">
-              <div class="filter-group">
-                <span class="filter-group-label">
-                  IP比较
-                  <ElTooltip placement="top" :show-after="200">
-                    <template #content>
-                      <div class="match-mode-tooltip">
-                        <div>IP=：匹配完全相同的IP地址</div>
-                        <div>IP≥：匹配大于或等于该值的IP</div>
-                        <div>IP≤：匹配小于或等于该值的IP</div>
-                        <div>IP>：匹配大于该值的IP</div>
-                        <div>IP<：匹配小于该值的IP</div>
-                        <div style="margin-top:4px;color:var(--el-color-warning);font-size:11px;">非=条件下仅支持单IP输入，不支持IP段、掩码、多值</div>
-                      </div>
-                    </template>
-                    <ElIcon class="filter-group-tip"><InfoFilled /></ElIcon>
-                  </ElTooltip>
-                </span>
-                <div class="filter-group-options">
-                  <span
-                    v-for="o in IP_COMPARE_OPTIONS"
-                    :key="o.value"
-                    class="filter-option"
-                    :class="{ 'is-active': normalCompareOp === o.value }"
-                    @click="normalCompareOp = o.value"
-                  >
-                    {{ o.label }}
-                  </span>
-                </div>
-              </div>
-              <div class="filter-group">
-                <span class="filter-group-label">
-                  Any处理
-                  <ElTooltip placement="top" :show-after="200">
-                    <template #content>
-                      <div class="match-mode-tooltip">
-                        <div>不含any：匹配时不将策略中的"any"视为通配，仅精确匹配</div>
-                        <div>含any：匹配时将策略中的"any"视为通配，any可匹配任意输入值</div>
-                      </div>
-                    </template>
-                    <ElIcon class="filter-group-tip"><InfoFilled /></ElIcon>
-                  </ElTooltip>
-                </span>
-                <div class="filter-group-options">
-                  <span
-                    v-for="o in anyModeOptionsForUi"
-                    :key="o.value"
-                    class="filter-option"
-                    :class="{ 'is-active': anyMode === o.value, 'is-disabled': o.disabled }"
-                    @click="!o.disabled && (anyMode = o.value)"
-                  >
-                    {{ o.label }}
-                  </span>
-                </div>
-              </div>
-              <div class="filter-group">
-                <span class="filter-group-label">
-                  匹配模式
-                  <ElTooltip placement="top" :show-after="200">
-                    <template #content>
-                      <div class="match-mode-tooltip">
-                        <div>全包含：结果须覆盖全部输入条件，结果范围包含检索范围</div>
-                        <div>全部排除：结果排除所有输入条件</div>
-                        <div>精准匹配：结果与输入条件完全一致</div>
-                        <div>部分匹配：检索结果每一项都需要和输入条件有交叉</div>
-                      </div>
-                    </template>
-                    <ElIcon class="filter-group-tip"><InfoFilled /></ElIcon>
-                  </ElTooltip>
-                </span>
-                <div class="filter-group-options">
-                  <span
-                    v-for="m in matchModeOptions"
-                    :key="m.value"
-                    class="filter-option"
-                    :class="{ 'is-active': matchMode === m.value }"
-                    :title="m.desc"
-                    @click="matchMode = m.value"
-                  >
-                    {{ m.label }}
-                  </span>
-                </div>
-              </div>
-            </div>
+            <!-- 筛选条件已迁移至下方「筛选」浮窗中 -->
           </div>
 
           <div v-else class="search-advanced-wrap">
@@ -3070,7 +5337,7 @@ doSearch({ skipEmptyCheck: true });
                   <ElTooltip placement="bottom" effect="light" raw-content>
                     <template #content>
                       <div>
-                        当前为高级检索，支持字符串匹配。<br />
+                        当前为高级检索，支持列表全字段匹配。<br />
                         点击图标切换普通检索。
                       </div>
                     </template>
@@ -3231,17 +5498,49 @@ doSearch({ skipEmptyCheck: true });
                   </span>
                 </ElTooltip>
                 <span class="search-suffix-end">
+                  <span class="any-mode-toggle-group">
+                    <ElTooltip placement="top" :show-after="200">
+                      <template #content>
+                        <div class="match-mode-tooltip">
+                          <div>不含any：匹配时不将策略中的"any"视为通配，仅精确匹配</div>
+                        </div>
+                      </template>
+                      <span
+                        class="any-mode-icon"
+                        :class="{ 'is-active': anyMode === 'exclude' }"
+                        @click="anyMode = 'exclude'"
+                      >
+                        <span class="any-icon-strikethrough">any</span>
+                      </span>
+                    </ElTooltip>
+                    <ElTooltip placement="top" :show-after="200">
+                      <template #content>
+                        <div class="match-mode-tooltip">
+                          <div>含any：匹配时将策略中的"any"视为通配，any可匹配任意输入值</div>
+                        </div>
+                      </template>
+                      <span
+                        class="any-mode-icon"
+                        :class="{ 'is-active': anyMode === 'include', 'is-disabled': anyModeOptionsForUi[1]?.disabled }"
+                        @click="!anyModeOptionsForUi[1]?.disabled && (anyMode = 'include')"
+                      >
+                        <span class="any-icon-text">含any</span>
+                      </span>
+                    </ElTooltip>
+                  </span>
                   <ElTooltip content="收藏当前条件">
                     <ElIcon class="search-icon" @click="saveAsCommon"><Star /></ElIcon>
                   </ElTooltip>
-                  <ElButton
-                    type="primary"
-                    size="small"
-                    class="search-submit-btn"
-                    :icon="Search"
-                    aria-label="搜索"
-                    @click="() => doSearch()"
-                  />
+                  <ElTooltip content="搜索" placement="bottom">
+                    <ElButton
+                      type="primary"
+                      size="small"
+                      class="search-submit-btn"
+                      :icon="Search"
+                      aria-label="搜索"
+                      @click="() => doSearch()"
+                    />
+                  </ElTooltip>
                 </span>
               </span>
             </div>
@@ -3267,241 +5566,191 @@ doSearch({ skipEmptyCheck: true });
 
         </div>
 
-        <!-- 策略标签统计 -->
+        <!-- 策略筛选 + 标签统计（浮窗选样式） -->
         <div class="tag-stats-section">
           <div class="tag-stats-header">
             <div class="tag-stats-header-left">
-              <span class="tag-title">
-                统计
-                <ElTooltip content="设置显示的子标签统计项">
-                  <ElIcon v-show="false" class="tag-setting" @click.stop="tagSettingVisible = true"><Setting /></ElIcon>
-                </ElTooltip>
-                <ElTooltip content="刷新统计信息">
-                  <ElIcon class="tag-refresh" @click.stop="refreshTagStats"><Refresh /></ElIcon>
-                </ElTooltip>
+              <span class="tag-title">筛选</span>
+              <div class="stat-tabs" style="flex:1;">
+                <!-- 筛选类别标签（单选，选中后显示子项名称+叉） -->
                 <ElPopover
-                  v-model:visible="hitSettingsVisible"
+                  v-for="cat in visibleFilterCategories"
+                  :key="'filter-' + cat.key"
                   placement="bottom-start"
-                  :width="440"
-                  popper-class="hit-settings-popover"
+                  trigger="click"
+                  :width="340"
+                  popper-class="filter-popover-popper"
+                  @show="openFilterPopover(cat.key)"
                 >
                   <template #reference>
                     <span
-                      class="hit-settings-trigger"
-                      title="命中设置"
-                      @click.stop="hitSettingsVisible = !hitSettingsVisible"
+                      class="stat-tab"
+                      :class="{ 'has-selection': isFilterCategoryActive(cat.key) }"
                     >
-                      <ElIcon class="tag-setting" style="margin-left: 4px;"><Setting /></ElIcon>
+                      <template v-if="isFilterCategoryActive(cat.key)">
+                        <span class="stat-tab-selected">{{ getFilterTabLabel(cat) }}</span>
+                        <ElIcon class="stat-tab-close-icon" @click.stop="clearSingleFilterCategory(cat.key)"><Close /></ElIcon>
+                      </template>
+                      <template v-else>
+                        {{ cat.label }}
+                      </template>
                     </span>
                   </template>
-                  <div class="hit-settings-content">
-                    <!-- 命中率范围 -->
-                    <div class="hit-settings-field">
-                      <div class="hit-settings-label">命中率范围</div>
-                      <div class="hit-slider-wrap">
-                        <div class="hit-slider-bg">
-                          <div
-                            class="hit-slider-segment hit-slider-segment--low"
-                            :style="{ width: hitRateRange[0] + '%' }"
-                          />
-                          <div
-                            class="hit-slider-segment hit-slider-segment--mid"
-                            :style="{ width: (hitRateRange[1] - hitRateRange[0]) + '%' }"
-                          />
-                          <div
-                            class="hit-slider-segment hit-slider-segment--high"
-                            :style="{ width: (100 - hitRateRange[1]) + '%' }"
-                          />
-                        </div>
-                        <ElSlider
-                          v-model="hitRateRange"
-                          range
-                          :min="0"
-                          :max="100"
-                          :step="1"
-                          :format-tooltip="(v: number) => `${v}%`"
-                          :show-tooltip="true"
-                        />
-                        <div class="hit-slider-labels">
-                          <span class="hit-slider-label">0%</span>
-                          <span class="hit-slider-label hit-slider-label--low">低命中{{ hitRateRange[0] }}%</span>
-                          <span class="hit-slider-label hit-slider-label--mid">中等命中{{ hitRateRange[1] }}%</span>
-                          <span class="hit-slider-label">100%</span>
-                        </div>
-                      </div>
+                  <div class="filter-popover-body">
+                    <div class="filter-popover-options">
+                      <ElTooltip :content="activeFilterTooltipFor(cat.key)" popper-class="tag-stats-tooltip-popper"><ElIcon class="tag-tip filter-popover-inline-tip"><InfoFilled /></ElIcon></ElTooltip>
+                      <ElTag
+                        v-for="opt in cat.options"
+                        :key="opt.key"
+                        size="small"
+                        class="filter-tag"
+                        :type="isDraftFilterSelected(cat.key, opt.key) ? 'primary' : 'info'" :effect="isDraftFilterSelected(cat.key, opt.key) ? 'dark' : 'plain'"
+                        @click="draftToggleFilterOption(cat.key, opt.key)"
+                      >
+                        {{ opt.label }}
+                      </ElTag>
                     </div>
-                    <!-- 命中统计周期 -->
-                    <div class="hit-settings-field">
-                      <div class="hit-settings-label">
-                        命中统计周期
-                        <ElTooltip content="统计周期n天内的策略命中，超过该周期的命中不做命中统计" placement="top" :show-after="200">
-                          <ElIcon class="hit-settings-tip"><InfoFilled /></ElIcon>
-                        </ElTooltip>
-                      </div>
-                      <div class="hit-settings-row">
-                        <ElInputNumber v-model="statPeriodDays" :min="1" :max="365" controls-position="right" style="width: 140px;" />
-                        <span class="hit-settings-unit">天</span>
-                      </div>
-                    </div>
-                    <!-- 命中率更新频率 -->
-                    <div class="hit-settings-field">
-                      <div class="hit-settings-label">命中率更新频率</div>
-                      <ElSelect v-model="refreshInterval" style="width: 100%;">
-                        <ElOption v-for="o in REFRESH_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
-                      </ElSelect>
-                    </div>
-                    <!-- 策略收敛后缀 -->
-                    <div class="hit-settings-field">
-                      <div class="hit-settings-label">
-                        策略收敛后缀
-                        <ElTooltip content="策略名称最大长度为32，超过将会被截取掉，建议使用最精简后缀，默认后缀'-i'，最多10个字符" placement="top" :show-after="200">
-                          <ElIcon class="hit-settings-tip"><InfoFilled /></ElIcon>
-                        </ElTooltip>
-                      </div>
-                      <ElInput v-model="convergeSuffix" :maxlength="10" placeholder="请输入收敛后缀" style="width: 100%;" />
-                    </div>
-                    <!-- 策略收敛日期 -->
-                    <div class="hit-settings-field">
-                      <div class="hit-settings-label">策略收敛日期</div>
-                      <ElSelect v-model="convergeDateFormat" style="width: 100%;">
-                        <ElOption v-for="o in CONVERGE_DATE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
-                      </ElSelect>
+                    <div class="filter-popover-footer">
+                      <ElButton size="small" @click="resetFilterPopover(cat.key)">重置</ElButton>
+                      <ElButton size="small" type="primary" @click="confirmFilterPopover(cat.key)">确定</ElButton>
                     </div>
                   </div>
                 </ElPopover>
-              </span>
-              <div class="stat-tabs" @click.stop>
-                <span
+                <!-- 统计标签（多选，选中后显示计数+叉） -->
+                <ElPopover
                   v-for="tab in statTabs"
-                  :key="tab.key"
-                  class="stat-tab"
-                  :class="{ 'is-active': activeStatTab === tab.key }"
-                  @click="activeStatTab = tab.key"
+                  :key="'stat-' + tab.key"
+                  placement="bottom-start"
+                  trigger="click"
+                  :width="360"
+                  popper-class="filter-popover-popper"
+                  @show="openStatPopover()"
                 >
-                  {{ tab.label }}
-                </span>
+                  <template #reference>
+                    <span
+                      class="stat-tab"
+                      :class="{ 'has-selection': getStatTabSelectedCount(tab.key) > 0 }"
+                    >
+                      <ElTooltip
+                        :content="getStatTabSelectedLabels(tab.key)"
+                        :disabled="getStatTabSelectedCount(tab.key) === 0"
+                        placement="top"
+                      >
+                        <span>
+                          {{ tab.label }}<template v-if="getStatTabSelectedCount(tab.key) > 0"> +{{ getStatTabSelectedCount(tab.key) }}</template>
+                        </span>
+                      </ElTooltip>
+                      <ElIcon v-if="getStatTabSelectedCount(tab.key) > 0" class="stat-tab-close-icon" @click.stop="clearStatTabCategory(tab.key)"><Close /></ElIcon>
+                    </span>
+                  </template>
+                  <div class="filter-popover-body">
+                    <div class="filter-popover-options">
+                      <ElTooltip :content="activeStatTooltipFor(tab.key)" popper-class="tag-stats-tooltip-popper"><ElIcon class="tag-tip filter-popover-inline-tip"><InfoFilled /></ElIcon></ElTooltip>
+                      <!-- 命中统计子标签 -->
+                      <template v-if="tab.key === 'lifecycle'">
+                        <ElTag
+                          v-for="it in visibleLifecycleEntries"
+                          :key="'lc-' + it.key"
+                          size="small"
+                          class="filter-tag"
+                          :type="isDraftTagSelected('lifecycle', it.key) ? 'primary' : 'info'" :effect="isDraftTagSelected('lifecycle', it.key) ? 'dark' : 'plain'"
+                          @click="draftToggleTagFilter('lifecycle', it.key, it.label)"
+                        >
+                          {{ it.label }}
+                        </ElTag>
+                      </template>
+                      <!-- 业务标签 -->
+                      <template v-else-if="tab.key === 'business'">
+                        <ElTag
+                          v-for="it in visibleBusinessEntries"
+                          :key="'b-' + it.key"
+                          size="small"
+                          class="filter-tag"
+                          :type="isDraftTagSelected('business', it.key) ? 'primary' : 'info'" :effect="isDraftTagSelected('business', it.key) ? 'dark' : 'plain'"
+                          @click="draftToggleTagFilter('business', it.key, it.label)"
+                        >
+                          {{ it.label }}
+                        </ElTag>
+                      </template>
+                      <!-- 策略组标签 -->
+                      <template v-else-if="tab.key === 'policyGroup'">
+                        <ElTag
+                          v-for="it in policyGroupEntries"
+                          :key="'pg-' + it.label"
+                          size="small"
+                          class="filter-tag"
+                          :type="isDraftTagSelected('policyGroup', it.label) ? 'primary' : 'info'" :effect="isDraftTagSelected('policyGroup', it.label) ? 'dark' : 'plain'"
+                          @click="draftToggleTagFilter('policyGroup', it.label, it.label)"
+                        >
+                          {{ it.label }}
+                        </ElTag>
+                      </template>
+                      <!-- 虚系统标签 -->
+                      <template v-else-if="tab.key === 'vsys'">
+                        <ElTag
+                          v-for="it in vsysEntries"
+                          :key="'vsys-' + it.label"
+                          size="small"
+                          class="filter-tag"
+                          :type="isDraftTagSelected('vsys', it.label) ? 'primary' : 'info'" :effect="isDraftTagSelected('vsys', it.label) ? 'dark' : 'plain'"
+                          @click="draftToggleTagFilter('vsys', it.label, it.label)"
+                        >
+                          {{ it.label }}
+                        </ElTag>
+                      </template>
+                      <!-- 其他大类 -->
+                      <template v-else>
+                        <template v-if="tab.key === 'statusAttr'">
+                          <ElTag
+                            v-for="it in visibleStatusAttrEntries"
+                            :key="'sa-' + it.key"
+                            size="small"
+                            class="filter-tag"
+                            :type="isDraftTagSelected('statusAttr', it.key) ? 'primary' : 'info'" :effect="isDraftTagSelected('statusAttr', it.key) ? 'dark' : 'plain'"
+                            @click="draftToggleTagFilter('statusAttr', it.key, it.label)"
+                          >
+                            {{ it.label }}
+                          </ElTag>
+                        </template>
+                        <template v-else-if="tab.key === 'risk'">
+                          <ElTag
+                            v-for="it in riskFlatEntries"
+                            :key="'risk-' + it.key"
+                            size="small"
+                            class="filter-tag"
+                            :type="isDraftTagSelected('risk', it.key) ? 'primary' : 'info'" :effect="isDraftTagSelected('risk', it.key) ? 'dark' : 'plain'"
+                            @click="draftToggleTagFilter('risk', it.key, it.label)"
+                          >
+                            {{ it.label }}
+                          </ElTag>
+                        </template>
+                        <template v-else>
+                          <ElTag
+                            v-for="it in (tab.key === 'quality' ? visibleQualityEntries : visibleRiskEntries)"
+                            :key="tab.key + '-' + it.key"
+                            size="small"
+                            class="filter-tag"
+                            :type="isDraftTagSelected(tab.key, it.key) ? 'primary' : 'info'" :effect="isDraftTagSelected(tab.key, it.key) ? 'dark' : 'plain'"
+                            @click="draftToggleTagFilter(tab.key, it.key, it.label)"
+                          >
+                            {{ it.label }}
+                          </ElTag>
+                        </template>
+                      </template>
+                    </div>
+                    <div class="filter-popover-footer">
+                      <ElButton size="small" @click="resetStatPopover()">重置</ElButton>
+                      <ElButton size="small" type="primary" @click="confirmStatPopover()">确定</ElButton>
+                    </div>
+                  </div>
+                </ElPopover>
               </div>
-            </div>
-          </div>
-          <div class="tag-stats-body">
-            <div class="tag-group">
-              <ElTooltip :content="activeStatTooltip" popper-class="tag-stats-tooltip-popper"><ElIcon class="tag-tip tag-tip--inline"><InfoFilled /></ElIcon></ElTooltip>
-              <!-- 业务标签（与其它标签样式统一，右键编辑/删除） -->
-              <template v-if="activeStatTab === 'business'">
-                <span class="business-row">
-                  <template v-for="(it, idx) in visibleBusinessEntries" :key="'b-' + it.key">
-                    <ElTag
-                      v-if="idx < BUSINESS_MAX_VISIBLE"
-                      :type="isTagSelected('business', it.key) ? 'primary' : 'info'"
-                      size="small"
-                      class="filter-tag"
-                      @click="toggleTagFilter('business', it.key, it.label)"
-                      @contextmenu.prevent="openEditBusiness(it.key)"
-                    >
-                      {{ it.label }} {{ it.count }}
-                    </ElTag>
-                  </template>
-                  <ElPopover v-model:visible="businessMoreVisible" placement="bottom-start" :width="360" trigger="click">
-                    <template #reference>
-                      <ElIcon v-if="visibleBusinessEntries.length > BUSINESS_MAX_VISIBLE" class="biz-more"><MoreFilled /></ElIcon>
-                    </template>
-                    <div class="biz-more-panel">
-                      <ElTag
-                        v-for="it in visibleBusinessEntries"
-                        :key="'bm-' + it.key"
-                        size="small"
-                        class="filter-tag"
-                        :type="isTagSelected('business', it.key) ? 'primary' : 'info'"
-                        @click="toggleTagFilter('business', it.key, it.label)"
-                      >
-                        {{ it.label }} {{ it.count }}
-                      </ElTag>
-                      <div class="biz-more-actions">
-                        <ElButton size="small" text @click="openAddBusiness">添加</ElButton>
-                        <ElButton size="small" text @click="gotoTagManage">标签管理</ElButton>
-                      </div>
-                    </div>
-                  </ElPopover>
-                </span>
-              </template>
-              <!-- 策略组标签 -->
-              <template v-else-if="activeStatTab === 'policyGroup'">
-                <span class="business-row">
-                  <template v-for="(it, idx) in policyGroupEntries" :key="'pg-' + it.label">
-                    <ElTag
-                      v-if="idx < POLICY_GROUP_MAX_VISIBLE"
-                      :type="isTagSelected('policyGroup', it.label) ? 'primary' : 'info'"
-                      size="small"
-                      class="filter-tag"
-                      @click="toggleTagFilter('policyGroup', it.label, it.label)"
-                    >
-                      {{ it.label }} ({{ it.count }})
-                    </ElTag>
-                  </template>
-                  <ElPopover v-model:visible="policyGroupMoreVisible" placement="bottom-start" :width="360" trigger="click">
-                    <template #reference>
-                      <ElIcon v-if="policyGroupEntries.length > POLICY_GROUP_MAX_VISIBLE" class="biz-more"><MoreFilled /></ElIcon>
-                    </template>
-                    <div class="biz-more-panel">
-                      <ElTag
-                        v-for="it in policyGroupEntries"
-                        :key="'pgm-' + it.label"
-                        size="small"
-                        class="filter-tag"
-                        :type="isTagSelected('policyGroup', it.label) ? 'primary' : 'info'"
-                        @click="toggleTagFilter('policyGroup', it.label, it.label)"
-                      >
-                        {{ it.label }} ({{ it.count }})
-                      </ElTag>
-                    </div>
-                  </ElPopover>
-                </span>
-              </template>
-              <!-- 命中统计子标签 -->
-              <template v-else-if="activeStatTab === 'lifecycle'">
-                <ElTag
-                  v-for="it in visibleLifecycleEntries"
-                  :key="'lc-' + it.key"
-                  :type="isTagSelected('lifecycle', it.key) ? 'primary' : 'info'"
-                  size="small"
-                  class="filter-tag"
-                  @click="toggleTagFilter('lifecycle', it.key, it.label)"
-                >
-                  {{ it.label }} {{ it.count }}
-                </ElTag>
-              </template>
-              <!-- 状态/属性子标签 -->
-              <template v-else-if="activeStatTab === 'statusAttr'">
-                <ElTag
-                  v-for="it in visibleStatusAttrEntries"
-                  :key="'sa-' + it.key"
-                  :type="isTagSelected('statusAttr', it.key) ? 'primary' : 'info'"
-                  size="small"
-                  class="filter-tag"
-                  @click="toggleTagFilter('statusAttr', it.key, it.label)"
-                >
-                  {{ it.label }} {{ it.count }}
-                </ElTag>
-              </template>
-              <!-- 其他大类 -->
-              <template v-else>
-                <ElTag
-                  v-for="it in (activeStatTab === 'quality' ? visibleQualityEntries : visibleRiskEntries)"
-                  :key="activeStatTab + '-' + it.key"
-                  :type="isTagSelected(activeStatTab, it.key) ? 'primary' : 'info'"
-                  size="small"
-                  class="filter-tag"
-                  @click="toggleTagFilter(activeStatTab, it.key, it.label)"
-                >
-                  {{ it.label }} {{ it.count }}
-                </ElTag>
-              </template>
             </div>
           </div>
         </div>
 
         <!-- 标签过滤设置 -->
-        <ElDialog v-model="tagSettingVisible" title="标签过滤设置" width="620px">
+        <ElDialog v-model="tagSettingVisible" title="标签过滤设置" width="600px">
           <div class="tag-setting-body">
             <div class="tag-setting-group">
               <ElCheckbox v-model="lifecycleCategoryEnabled" class="tag-setting-category-master">
@@ -3528,8 +5777,8 @@ doSearch({ skipEmptyCheck: true });
                 显示「策略质量」大类
               </ElCheckbox>
               <ElCheckboxGroup v-model="qualityVisibleKeys" :disabled="!qualityCategoryEnabled">
-                <ElCheckbox v-for="k in Object.keys(tagStats.quality)" :key="'sq-' + k" :label="k">
-                  {{ QUALITY_LABELS[k] ?? k }}
+                <ElCheckbox v-for="k in Object.keys(QUALITY_LABELS)" :key="'sq-' + k" :label="k">
+                  {{ QUALITY_LABELS[k] }}
                 </ElCheckbox>
               </ElCheckboxGroup>
             </div>
@@ -3560,19 +5809,69 @@ doSearch({ skipEmptyCheck: true });
           </div>
         </ElDialog>
 
-        <!-- 业务标签添加/编辑 -->
-        <ElDialog v-model="addBusinessVisible" title="添加业务标签" width="420px">
-          <ElInput v-model="addBusinessName" placeholder="标签名" />
+        <!-- 命中设置弹窗 -->
+        <ElDialog v-model="hitSettingsVisible" title="命中设置" width="520px">
+          <div class="hit-settings-content">
+            <!-- 命中率范围 -->
+            <div class="hit-settings-field">
+              <div class="hit-settings-label">命中率范围</div>
+              <div class="hit-slider-wrap">
+                <div class="hit-slider-bg">
+                  <div
+                    class="hit-slider-segment hit-slider-segment--low"
+                    :style="{ width: hitRateRange[0] + '%' }"
+                  />
+                  <div
+                    class="hit-slider-segment hit-slider-segment--mid"
+                    :style="{ width: (hitRateRange[1] - hitRateRange[0]) + '%' }"
+                  />
+                  <div
+                    class="hit-slider-segment hit-slider-segment--high"
+                    :style="{ width: (100 - hitRateRange[1]) + '%' }"
+                  />
+                </div>
+                <ElSlider
+                  v-model="hitRateRange"
+                  range
+                  :min="0"
+                  :max="100"
+                  :step="1"
+                  :format-tooltip="(v: number) => `${v}%`"
+                  :show-tooltip="true"
+                />
+                <div class="hit-slider-labels">
+                  <span class="hit-slider-label">0%</span>
+                  <span class="hit-slider-label hit-slider-label--low">低命中{{ hitRateRange[0] }}%</span>
+                  <span class="hit-slider-label hit-slider-label--mid">中等命中{{ hitRateRange[1] }}%</span>
+                  <span class="hit-slider-label">100%</span>
+                </div>
+              </div>
+            </div>
+            <!-- 命中统计周期 -->
+            <div class="hit-settings-field">
+              <div class="hit-settings-label">
+                命中统计周期
+                <ElTooltip content="统计周期n天内的策略命中，超过该周期的命中不做命中统计" placement="top" :show-after="200">
+                  <ElIcon class="hit-settings-tip"><InfoFilled /></ElIcon>
+                </ElTooltip>
+              </div>
+              <div class="hit-settings-row">
+                <ElInputNumber v-model="statPeriodDays" :min="1" :max="365" controls-position="right" style="width: 140px;" />
+                <span class="hit-settings-unit">天</span>
+              </div>
+            </div>
+            <!-- 更新频率 -->
+            <div class="hit-settings-field">
+              <div class="hit-settings-label">更新频率</div>
+              <div class="hit-settings-row">
+                <ElRadioGroup v-model="updateFrequency" size="small">
+                  <ElRadioButton v-for="opt in updateFrequencyOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</ElRadioButton>
+                </ElRadioGroup>
+              </div>
+            </div>
+          </div>
           <template #footer>
-            <ElButton @click="addBusinessVisible = false">取消</ElButton>
-            <ElButton type="primary" @click="saveAddBusiness">保存</ElButton>
-          </template>
-        </ElDialog>
-        <ElDialog v-model="editBusinessVisible" title="编辑业务标签" width="420px">
-          <ElInput v-model="editBusinessName" placeholder="标签名" />
-          <template #footer>
-            <ElButton @click="editBusinessVisible = false">取消</ElButton>
-            <ElButton type="primary" @click="saveEditBusiness">保存</ElButton>
+            <ElButton @click="hitSettingsVisible = false">关闭</ElButton>
           </template>
         </ElDialog>
 
@@ -3580,176 +5879,27 @@ doSearch({ skipEmptyCheck: true });
         <div class="table-area" v-loading="loading">
           <div class="table-wrap">
             <div class="table-toolbar">
+              <ElTooltip content="导出" placement="top">
               <ElDropdown trigger="click">
-                <ElButton type="primary" size="small">导出<ElIcon class="el-icon--right"><ArrowDown /></ElIcon></ElButton>
+                <ElButton type="primary" size="small"><ElIcon><Download /></ElIcon></ElButton>
                 <template #dropdown>
                   <ElDropdownMenu>
-                    <ElDropdownItem @click="ElMessage.info('导出全部（占位）')">全部</ElDropdownItem>
-                    <ElDropdownItem @click="ElMessage.info('导出选中（占位）')">选中</ElDropdownItem>
-                    <ElDropdownItem @click="ElMessage.info('导出当前页（占位）')">当前页</ElDropdownItem>
+                    <ElDropdownItem @click="handleExportPolicies('all')">全部</ElDropdownItem>
+                    <ElDropdownItem @click="handleExportPolicies('selected')">选中</ElDropdownItem>
+                    <ElDropdownItem @click="handleExportPolicies('current')">当前页</ElDropdownItem>
                   </ElDropdownMenu>
                 </template>
               </ElDropdown>
-              <ElButton type="primary" size="small" @click="batchCommandVisible = true">查看命令</ElButton>
-              <ElButton type="primary" size="small" @click="openConfigDownload">配置下载</ElButton>
-              <ElButton type="primary" size="small" @click="configImportVisible = true">配置导入</ElButton>
+              </ElTooltip>
+              <ElTooltip content="查看命令" placement="top">
+                <ElButton type="primary" size="small" @click="batchCommandVisible = true"><ElIcon><Tickets /></ElIcon></ElButton>
+              </ElTooltip>
+
               <div class="table-toolbar__right">
-                <ElPopover
-                  v-model:visible="columnSettingVisible"
-                  placement="bottom-end"
-                  :width="520"
-                  trigger="click"
-                >
-                  <template #reference>
-                    <span class="column-setting-icon" title="列设置">
-                      <ElIcon :size="18"><SetUp /></ElIcon>
-                    </span>
-                  </template>
-                  <div class="column-setting-panel">
-                    <div class="column-setting-header">
-                      <ElInput
-                        v-model="columnSettingKeyword"
-                        placeholder="输入关键字"
-                        size="small"
-                        clearable
-                        class="column-setting-search"
-                        @keydown.enter="filterColumnList"
-                      >
-                        <template #prefix>
-                          <ElIcon><Search /></ElIcon>
-                        </template>
-                      </ElInput>
-                      <div class="column-setting-tpl">
-                        <ElSelect
-                          v-model="columnSettingTemplate"
-                          size="small"
-                          placeholder="模版"
-                          class="column-setting-select"
-                          @change="onColumnTemplateChange"
-                        >
-                          <ElOption
-                            v-for="t in columnTemplates"
-                            :key="t.id"
-                            :label="t.name"
-                            :value="t.id"
-                          />
-                        </ElSelect>
-                        <ElButton type="primary" size="small" @click="resetColumnTemplate">重置</ElButton>
-                      </div>
-                    </div>
-                    <div class="column-setting-batch">
-                      <ElTooltip content="隐藏" placement="top">
-                        <span class="column-setting-batch-icon" @click="batchColumnOp('hide')">
-                          <ElIcon :size="18"><Hide /></ElIcon>
-                        </span>
-                      </ElTooltip>
-                      <ElTooltip content="显示" placement="top">
-                        <span class="column-setting-batch-icon" @click="batchColumnOp('show')">
-                          <ElIcon :size="18"><View /></ElIcon>
-                        </span>
-                      </ElTooltip>
-                      <ElTooltip content="置顶" placement="top">
-                        <span class="column-setting-batch-icon" @click="batchColumnOp('pinTop')">
-                          <ElIcon :size="18"><Top /></ElIcon>
-                        </span>
-                      </ElTooltip>
-                      <ElTooltip content="置底" placement="top">
-                        <span class="column-setting-batch-icon" @click="batchColumnOp('pinBottom')">
-                          <ElIcon :size="18"><Bottom /></ElIcon>
-                        </span>
-                      </ElTooltip>
-                      <ElTooltip content="上移" placement="top">
-                        <span class="column-setting-batch-icon" @click="batchColumnOp('moveUp')">
-                          <ElIcon :size="18"><ArrowUp /></ElIcon>
-                        </span>
-                      </ElTooltip>
-                      <ElTooltip content="下移" placement="top">
-                        <span class="column-setting-batch-icon" @click="batchColumnOp('moveDown')">
-                          <ElIcon :size="18"><ArrowDown /></ElIcon>
-                        </span>
-                      </ElTooltip>
-                    </div>
-                    <div class="column-setting-list">
-                      <div class="column-setting-list-header">
-                        <span class="col-check">序号</span>
-                        <span class="col-num">#</span>
-                        <span class="col-name">表头名称</span>
-                        <span class="col-vis">隐藏/显示</span>
-                        <span class="col-fix">固定位置</span>
-                      </div>
-                      <template v-for="(col, idx) in filteredColumnDefs" :key="col.key">
-                        <div class="column-setting-row">
-                          <span class="col-check">
-                            <ElCheckbox v-model="col.checked" />
-                          </span>
-                          <span class="col-num">{{ idx + 1 }}</span>
-                          <span class="col-name">{{ col.label }}</span>
-                          <span class="col-vis">
-                            <ElSwitch
-                              :model-value="col.visible"
-                              size="small"
-                              @update:model-value="(v) => onColumnVisibleChange(col, !!v)"
-                            />
-                          </span>
-                          <span class="col-fix">
-                            <span class="column-fix-seg">
-                              <ElTooltip content="左固定" placement="top">
-                                <span
-                                  class="column-fix-seg__btn"
-                                  :class="{ 'is-active': col.fixed === 'left' }"
-                                  @click="col.fixed = 'left'"
-                                >
-                                  <ElIcon :size="16"><DArrowLeft /></ElIcon>
-                                </span>
-                              </ElTooltip>
-                              <ElTooltip content="不固定" placement="top">
-                                <span
-                                  class="column-fix-seg__btn"
-                                  :class="{ 'is-active': col.fixed === false || col.fixed === '' }"
-                                  @click="col.fixed = false"
-                                >
-                                  <ElIcon :size="16"><Rank /></ElIcon>
-                                </span>
-                              </ElTooltip>
-                              <ElTooltip content="右固定" placement="top">
-                                <span
-                                  class="column-fix-seg__btn"
-                                  :class="{ 'is-active': col.fixed === 'right' }"
-                                  @click="col.fixed = 'right'"
-                                >
-                                  <ElIcon :size="16"><DArrowRight /></ElIcon>
-                                </span>
-                              </ElTooltip>
-                            </span>
-                          </span>
-                        </div>
-                        <template v-if="isMultiFieldColumnDef(col)">
-                          <div
-                            v-for="f in col.fields"
-                            :key="col.key + '-' + f.key"
-                            class="column-setting-subrow"
-                          >
-                            <span class="col-check" />
-                            <span class="col-num" />
-                            <span class="col-name col-name--sub">{{ f.label }}</span>
-                            <span class="col-vis">
-                              <ElSwitch
-                                :model-value="f.visible"
-                                size="small"
-                                @update:model-value="(v) => onFieldVisibleChange(col, f.key, !!v)"
-                              />
-                            </span>
-                            <span class="col-fix" />
-                          </div>
-                        </template>
-                      </template>
-                    </div>
-                    <div class="column-setting-footer">
-                      <ElButton type="primary" @click="openSaveColumnTemplate">另存为</ElButton>
-                      <ElButton type="primary" @click="saveCurrentColumnTemplate">保存</ElButton>
-                    </div>
-                  </div>
-                </ElPopover>
+                <TableSortSettingPopover :api="sortSettings" />
+                <span class="column-setting-icon" title="列设置" @click="columnSettingVisible = true">
+                  <ElIcon :size="18"><SetUp /></ElIcon>
+                </span>
               </div>
             </div>
             <div class="policy-table-container" ref="policyTableContainerRef">
@@ -3762,26 +5912,51 @@ doSearch({ skipEmptyCheck: true });
                 @selection-change="onSelectionChange"
               >
             <ElTableColumn type="selection" width="44" fixed="left" />
-            <ElTableColumn label="序号" type="index" width="60" :index="indexMethod" />
             <template v-for="col in sortedColumnDefsForRender" :key="col.key">
               <ElTableColumn
                 v-if="col.key === 'policyInfo'"
                 :label="col.label"
-                min-width="120"
+                min-width="160"
                 :fixed="columnFixedProp(col)"
               >
                 <template #default="{ row }">
-                  <div v-if="row.id" class="cell-two-line policy-info-cell">
-                    <div v-if="isFieldVisible('policyInfo', 'name')" class="cell-line cell-ellipsis" v-html="highlightSearchHtml(row.name)" />
-                    <div v-if="isFieldVisible('policyInfo', 'id')" class="cell-line cell-ellipsis">
-                      <span>ID：</span><span v-html="highlightSearchHtml(row.id)" />
+                  <div v-if="row.id" class="cell-three-line policy-info-cell">
+                    <ElTooltip
+                      placement="top"
+                      popper-class="addr-cell-tooltip"
+                      :disabled="!row.id && !row.name"
+                    >
+                      <template #content>
+                        <div class="addr-tooltip-content" v-html="policyIdNameTooltip(row)" />
+                      </template>
+                      <div v-if="isFieldVisible('policyInfo', 'name') || isFieldVisible('policyInfo', 'id')" class="cell-line cell-ellipsis policy-id-name-line" @click.stop="openRowDetail(row)">
+                        <span class="policy-id-name-text">
+                          <template v-if="isFieldVisible('policyInfo', 'name') && row.name">
+                            <span v-html="highlightSearchHtml(row.name)" />
+                            <template v-if="isFieldVisible('policyInfo', 'id') && row.id">｜</template>
+                          </template>
+                          <template v-if="isFieldVisible('policyInfo', 'id') && row.id">
+                            <span v-html="highlightSearchHtml(row.id)" />
+                          </template>
+                        </span>
+                        <ElIcon class="policy-detail-inline-icon"><View /></ElIcon>
+                      </div>
+                    </ElTooltip>
+                    <div v-if="row.policyGroupTitle" class="cell-line cell-ellipsis policy-group-line">
+                      <ElIcon class="policy-group-icon"><Folder /></ElIcon>
+                      <span class="policy-group-name">{{ row.policyGroupTitle }}</span>
+                    </div>
+                    <div v-if="isFieldVisible('policyInfo', 'deviceName')" class="cell-line cell-ellipsis policy-device-line">
+                      <ElIcon class="policy-device-icon"><Monitor /></ElIcon>
+                      <span v-html="highlightSearchHtml(row.deviceName)" />
+                      <template v-if="row.vsys">·{{ row.vsys }}</template>
                     </div>
                     <div v-if="isFieldVisible('policyInfo', 'scoreInfo') && row.score !== undefined" class="cell-line policy-score-line">
                       <ElTag
                         :type="getPolicyScoreTagType(row)"
                         size="small"
                         effect="light"
-                        class="policy-score-tag"
+                        :class="['policy-score-tag', getPolicyScoreTagClass(row)]"
                         @click="openScoreReport(row)"
                       >
                         <span class="policy-score-tag__content">
@@ -3796,36 +5971,60 @@ doSearch({ skipEmptyCheck: true });
               <ElTableColumn v-if="col.key === 'src'" :label="col.label" min-width="160" :fixed="columnFixedProp(col)">
                 <template #default="{ row }">
                   <div v-if="row.id" class="cell-two-line policy-address-cell">
-                    <div v-if="isFieldVisible('src', 'zone')" class="cell-line cell-ellipsis" v-html="highlightSearchHtml('域：' + row.srcZone)" />
-                    <ElTooltip
-                      v-if="isFieldVisible('src', 'ip')"
-                      placement="top"
-                      :disabled="!row.srcIp?.length"
-                      popper-class="tag-stats-tooltip-popper"
-                    >
-                      <template #content>
-                        <div class="hover-ip-list">
-                          <div v-for="(line, idx) in srcIpHoverLines(row)" :key="idx" class="hover-ip-line">{{ line }}</div>
-                        </div>
-                      </template>
-                      <div
-                        class="cell-line cell-ellipsis"
-                        v-html="highlightSearchHtml(row.srcIp?.length ? 'IP：' + row.srcIp.join('，') : 'IP：-')"
-                      />
-                    </ElTooltip>
+                    <div v-if="isFieldVisible('src', 'zone')" class="cell-line cell-ellipsis zone-line">
+                      <ElIcon class="zone-icon"><Grid /></ElIcon>
+                      <ElTooltip
+                        placement="top"
+                        popper-class="addr-cell-tooltip"
+                        :disabled="!row.srcZone"
+                      >
+                        <template #content>
+                          <div class="addr-tooltip-content" v-html="zoneTooltip(row.srcZone)" />
+                        </template>
+                        <span v-html="highlightSearchHtml(row.srcZone)" />
+                      </ElTooltip>
+                    </div>
+                    <div v-if="isFieldVisible('src', 'ip')" class="cell-line cell-ellipsis addr-row">
+                      <IpIdentityIcon v-if="row.srcIp?.length" :ips="[...(row.srcIp ?? []), ...(row.snatSourceIps ?? [])]" />
+                      <ElTooltip
+                        placement="top"
+                        popper-class="addr-cell-tooltip"
+                        :disabled="!row.srcZone && !row.srcIp?.length && !row.snatSourceIps?.length"
+                      >
+                        <template #content>
+                          <div class="addr-tooltip-content" v-html="srcCellTooltip(row)" />
+                        </template>
+                        <span v-html="highlightSearchHtml(row.srcIp?.length ? row.srcIp.join('，') : '-')" />
+                      </ElTooltip>
+                    </div>
                     <div
                       v-if="isFieldVisible('src', 'snat') && row.snatSourceIps && row.snatSourceIps.length"
                       class="nat-cell-line"
                     >
-                      <ElTooltip
+                      <IpIdentityIcon v-if="!row.srcIp?.length" :ips="row.snatSourceIps" />
+                      <ElPopover
                         v-if="row.snatRules && row.snatRules.length"
-                        :content="natRulesTooltip(row.snatRules)"
+                        trigger="hover"
+                        placement="top"
+                        :width="240"
                       >
-                        <ElIcon class="nat-icon" @click.stop="openNatDialog(row, 'snat')"><WarningFilled /></ElIcon>
-                      </ElTooltip>
-                      <ElTooltip :content="row.snatSourceIps.join('，')">
-                        <span class="nat-cell-text" v-html="highlightSearchHtml('snat：' + row.snatSourceIps.join('，'))" />
-                      </ElTooltip>
+                        <template #reference>
+                          <span
+                            class="nat-cell-text nat-cell-text--clickable"
+                            @click.stop="openNatDialog(row, 'snat')"
+                          >
+                            SNAT<span v-html="highlightSearchHtml(row.snatSourceIps.join('，'))" />
+                          </span>
+                        </template>
+                        <div style="white-space: pre-wrap; font-size: 12px;">{{ natRulesTooltip(row.snatRules) }}</div>
+                      </ElPopover>
+                      <span
+                        v-else
+                        class="nat-cell-text nat-cell-text--clickable"
+                        @click.stop="openNatDialog(row, 'snat')"
+                      >
+                        SNAT<span v-html="highlightSearchHtml(row.snatSourceIps.join('，'))" />
+                      </span>
                     </div>
                   </div>
                 </template>
@@ -3833,32 +6032,72 @@ doSearch({ skipEmptyCheck: true });
               <ElTableColumn v-if="col.key === 'dst'" :label="col.label" min-width="160" :fixed="columnFixedProp(col)">
                 <template #default="{ row }">
                   <div v-if="row.id" class="cell-two-line policy-address-cell">
-                    <div v-if="isFieldVisible('dst', 'zone')" class="cell-line cell-ellipsis" v-html="highlightSearchHtml('域：' + row.dstZone)" />
-                    <ElTooltip
-                      v-if="isFieldVisible('dst', 'ip')"
-                      placement="top"
-                      :disabled="!row.dstIp?.length"
-                      popper-class="tag-stats-tooltip-popper"
-                    >
-                      <template #content>
-                        <div class="hover-ip-list">
-                          <div v-for="(line, idx) in dstIpHoverLines(row)" :key="idx" class="hover-ip-line">{{ line }}</div>
-                        </div>
-                      </template>
-                      <div
-                        class="cell-line cell-ellipsis"
-                        v-html="highlightSearchHtml(row.dstIp?.length ? 'IP：' + row.dstIp.join('，') : 'IP：-')"
-                      />
-                    </ElTooltip>
-                    <div v-if="isFieldVisible('dst', 'dnat') && row.dnatDest" class="nat-cell-line">
+                    <div v-if="isFieldVisible('dst', 'zone')" class="cell-line cell-ellipsis zone-line">
+                      <ElIcon class="zone-icon"><Grid /></ElIcon>
                       <ElTooltip
-                        v-if="row.dnatRules && row.dnatRules.length"
-                        :content="natRulesTooltip(row.dnatRules)"
+                        placement="top"
+                        popper-class="addr-cell-tooltip"
+                        :disabled="!row.dstZone"
                       >
-                        <ElIcon class="nat-icon" @click.stop="openNatDialog(row, 'dnat')"><WarningFilled /></ElIcon>
+                        <template #content>
+                          <div class="addr-tooltip-content" v-html="zoneTooltip(row.dstZone)" />
+                        </template>
+                        <span v-html="highlightSearchHtml(row.dstZone)" />
                       </ElTooltip>
-                      <ElTooltip :content="row.dnatDest">
-                        <span class="nat-cell-text" v-html="highlightSearchHtml('dnat：' + row.dnatDest)" />
+                    </div>
+                    <div v-if="isFieldVisible('dst', 'ip')" class="cell-line cell-ellipsis addr-row">
+                      <IpIdentityIcon v-if="row.dstIp?.length" :ips="[...(row.dstIp ?? []), ...(row.dnatDest ? [row.dnatDest] : [])]" />
+                      <ElTooltip
+                        placement="top"
+                        popper-class="addr-cell-tooltip"
+                        :disabled="!row.dstZone && !row.dstIp?.length && !row.dnatDest && !row.appNames?.length && !row.domainNames?.length"
+                      >
+                        <template #content>
+                          <div class="addr-tooltip-content" v-html="dstCellTooltip(row)" />
+                        </template>
+                        <span v-html="highlightSearchHtml(row.dstIp?.length ? row.dstIp.join('，') : '-')" />
+                      </ElTooltip>
+                    </div>
+                    <div v-if="isFieldVisible('dst', 'dnat') && row.dnatDest" class="nat-cell-line">
+                      <IpIdentityIcon v-if="!row.dstIp?.length" :ips="[row.dnatDest]" />
+                      <ElPopover
+                        v-if="row.dnatRules && row.dnatRules.length"
+                        trigger="hover"
+                        placement="top"
+                        :width="240"
+                      >
+                        <template #reference>
+                          <span
+                            class="nat-cell-text nat-cell-text--clickable"
+                            @click.stop="openNatDialog(row, 'dnat')"
+                          >
+                            DNAT<span v-html="highlightSearchHtml(row.dnatDest)" />
+                          </span>
+                        </template>
+                        <div style="white-space: pre-wrap; font-size: 12px;">{{ natRulesTooltip(row.dnatRules) }}</div>
+                      </ElPopover>
+                      <span
+                        v-else
+                        class="nat-cell-text nat-cell-text--clickable"
+                        @click.stop="openNatDialog(row, 'dnat')"
+                      >
+                        DNAT<span v-html="highlightSearchHtml(row.dnatDest)" />
+                      </span>
+                    </div>
+                    <div v-if="isFieldVisible('dst', 'appDomain') && (row.appNames?.length || row.domainNames?.length)" class="nat-cell-line app-domain-inline">
+                      <ElIcon class="app-domain-inline-icon" :class="appDomainActiveType(row) === 'app' ? 'app-domain-inline-icon--app' : 'app-domain-inline-icon--domain'">
+                        <Monitor v-if="appDomainActiveType(row) === 'app'" />
+                        <Link v-else />
+                      </ElIcon>
+                      <ElTooltip
+                        placement="top"
+                        popper-class="addr-cell-tooltip"
+                        :disabled="!(row.appNames?.length || row.domainNames?.length)"
+                      >
+                        <template #content>
+                          <div class="addr-tooltip-content" v-html="appDomainTooltip(row)" />
+                        </template>
+                        <span class="nat-cell-text" v-html="highlightSearchHtml(appDomainSingleLineText(row))" />
                       </ElTooltip>
                     </div>
                   </div>
@@ -3881,22 +6120,52 @@ doSearch({ skipEmptyCheck: true });
                   </div>
                 </template>
               </ElTableColumn>
-              <ElTableColumn v-if="col.key === 'action'" :label="col.label" width="70" :fixed="columnFixedProp(col)">
+              <ElTableColumn v-if="col.key === 'action'" :label="col.label" min-width="100" :fixed="columnFixedProp(col)">
                 <template #default="{ row }">
-                  <ElTag v-if="row.id" :type="row.action === 'allow' ? 'success' : 'danger'" size="small">
-                    <span v-html="highlightSearchHtml(row.action === 'allow' ? '允许' : '拒绝')" />
-                  </ElTag>
+                  <div v-if="row.id" class="cell-two-line action-time-cell">
+                    <div class="action-line">
+                      <ElIcon v-if="row.action === 'allow'" class="action-icon--on"><CircleCheckFilled /></ElIcon>
+                      <ElIcon v-else class="action-icon--off"><CircleCloseFilled /></ElIcon>
+                      <span class="action-text" v-html="highlightSearchHtml(row.action === 'allow' ? '允许' : '拒绝')" />
+                    </div>
+                    <ElTooltip
+                      v-if="row.timeObjectName"
+                      :content="row.timeObjectSource || row.timeObjectName"
+                      placement="top"
+                    >
+                      <span class="time-object-line">
+                        <ElIcon class="time-object-icon"><Clock /></ElIcon>
+                        <span class="time-object-text" v-html="highlightSearchHtml(row.timeObjectName)" />
+                      </span>
+                    </ElTooltip>
+                  </div>
                 </template>
               </ElTableColumn>
-              <ElTableColumn v-if="col.key === 'hitInfo'" :label="col.label" min-width="180" :fixed="columnFixedProp(col)">
+              <ElTableColumn v-if="col.key === 'hitInfo'" :label="hitInfoColumnLabel" min-width="280" :fixed="columnFixedProp(col)">
                 <template #default="{ row }">
-                  <div v-if="row.id && row.hitPolicyRate != null" class="hit-info-cell">
-                    <div class="hit-info-line hit-info-line--policy">策略{{ row.hitPolicyRate }}%</div>
+                  <div v-if="row.id && row.hitPolicyRate != null && row.hitPolicyRate > 0" class="hit-info-cell">
+                    <div class="hit-info-line hit-info-line--policy">
+                      命中率<span :class="getHitRateClass(row.hitPolicyRate)">{{ row.hitPolicyRate }}%</span> ｜次数{{ formatHitCount(row.hitCount) }}
+                      <ElTooltip content="命中分析" placement="top">
+                        <ElButton
+                          link
+                          type="primary"
+                          size="small"
+                          class="hit-analysis-inline-btn"
+                          @click="() => { hitAnalysisRowData = row; hitAnalysisVisible = true; }"
+                        >
+                          <ElIcon><TrendCharts /></ElIcon>
+                        </ElButton>
+                      </ElTooltip>
+                    </div>
                     <div class="hit-info-line hit-info-line--sub">
-                      源{{ row.hitSrcRate ?? '-' }}%　目的{{ row.hitDstRate ?? '-' }}%　服务{{ row.hitSvcRate ?? '-' }}%
+                      源<span :class="getHitRateClass(row.hitSrcRate)">{{ row.hitSrcRate ?? '-' }}%</span>　目的<span :class="getHitRateClass(row.hitDstRate)">{{ row.hitDstRate ?? '-' }}%</span>　端口<span :class="getHitRateClass(row.hitSvcRate)">{{ row.hitSvcRate ?? '-' }}%</span>
+                    </div>
+                    <div v-if="row.hitFirstTime" class="hit-info-line hit-info-line--time">
+                      首次{{ formatHitTime(row.hitFirstTime) }}｜最近{{ formatHitTime(row.hitLastTime) }}
                     </div>
                   </div>
-                  <span v-else-if="row.id && row.hitPolicyRate == null" class="hit-info-empty">--</span>
+                  <span v-else-if="row.id" class="hit-info-empty">无命中</span>
                 </template>
               </ElTableColumn>
               <ElTableColumn v-if="col.key === 'optimizeType'" :label="col.label" min-width="140" :fixed="columnFixedProp(col)">
@@ -3908,24 +6177,40 @@ doSearch({ skipEmptyCheck: true });
                 </template>
               </ElTableColumn>
               <ElTableColumn
-                v-if="col.key === 'statusPriority'"
+                v-if="col.key === 'runStatus'"
                 :label="col.label"
                 min-width="100"
-                class-name="col-no-wrap"
                 :fixed="columnFixedProp(col)"
               >
                 <template #default="{ row }">
-                  <div v-if="row.id" class="status-priority-cell">
-                    <ElTag v-if="isFieldVisible('statusPriority', 'status')" :type="row.enabled ? 'success' : 'danger'" size="small">{{ row.enabled ? '启用' : '停用' }}</ElTag>
-                    <span v-if="isFieldVisible('statusPriority', 'priority')" class="priority-val" v-html="highlightSearchHtml(row.priority)" />
+                  <div v-if="row.id" class="run-status-cell">
+                    <div v-if="isFieldVisible('runStatus', 'enabled')" class="run-status-line run-status-log">
+                      <ElIcon v-if="row.enabled" class="run-status-log-icon--on"><CircleCheckFilled /></ElIcon>
+                      <ElIcon v-else class="run-status-log-icon--off"><CircleCloseFilled /></ElIcon>
+                      <span class="run-status-log-text">{{ row.enabled ? '启用策略' : '策略停用' }}</span>
+                    </div>
+                    <div v-if="isFieldVisible('runStatus', 'priority')" class="run-status-line">
+                      <span class="run-status-priority">优先级 <span v-html="highlightSearchHtml(row.priority)" /></span>
+                    </div>
                   </div>
                 </template>
               </ElTableColumn>
-              <ElTableColumn v-if="col.key === 'deviceInfo'" :label="col.label" width="120" :fixed="columnFixedProp(col)">
+              <ElTableColumn
+                v-if="col.key === 'enableLog'"
+                :label="col.label"
+                min-width="130"
+                :fixed="columnFixedProp(col)"
+              >
                 <template #default="{ row }">
-                  <div v-if="row.id" class="cell-two-line">
-                    <div v-if="isFieldVisible('deviceInfo', 'name')" class="cell-line" v-html="highlightSearchHtml(row.deviceName)" />
-                    <div v-if="isFieldVisible('deviceInfo', 'ip')" class="cell-line" v-html="highlightSearchHtml(row.deviceIp ?? '')" />
+                  <div v-if="row.id" class="enable-log-cell">
+                    <ElTooltip
+                      v-if="row.logTypes && row.logTypes.length > 0"
+                      :content="row.logTypes.join('，')"
+                      placement="top"
+                    >
+                      <span class="enable-log-text">{{ row.logTypes.join('，') }}</span>
+                    </ElTooltip>
+                    <span v-else class="enable-log-text enable-log-text--empty">-</span>
                   </div>
                 </template>
               </ElTableColumn>
@@ -3946,28 +6231,6 @@ doSearch({ skipEmptyCheck: true });
                     </span>
                     <ElIcon v-if="isFieldVisible('archive', 'edit')" class="archive-edit-icon" @click.stop="openArchiveEdit(row)"><Edit /></ElIcon>
                   </div>
-                </template>
-              </ElTableColumn>
-              <ElTableColumn
-                v-if="col.key === 'operation'"
-                :label="col.label"
-                width="200"
-                class-name="op-column"
-                :fixed="columnFixedProp(col)"
-              >
-                <template #default="{ row }">
-                  <span v-if="row.id" class="op-cell">
-                    <ElButton
-                      v-for="op in visibleOps"
-                      :key="op.key"
-                      link
-                      type="primary"
-                      size="small"
-                      @click="op.handler(row)"
-                    >
-                      {{ op.label }}
-                    </ElButton>
-                  </span>
                 </template>
               </ElTableColumn>
             </template>
@@ -4061,173 +6324,15 @@ doSearch({ skipEmptyCheck: true });
       </div>
     </ElDialog>
 
-    <!-- 策略明细弹窗 -->
-    <ElDialog
+    <!-- 策略明细弹窗（共享组件） -->
+    <PolicyDetailDialog
       v-model="rowDetailVisible"
-      title="明细"
-      :width="detailMaximized ? '100%' : '960px'"
-      :fullscreen="detailMaximized"
-      class="policy-detail-dialog"
-      :close-on-click-modal="true"
-      @closed="detailMaximized = false"
-    >
-      <template #header>
-        <div class="policy-detail-header">
-          <div class="policy-detail-header-left">
-            <span v-for="(tag, i) in (rowDetailData?.tags || [])" :key="tag" class="tag-block" :style="{ background: TAG_COLORS[i % TAG_COLORS.length] }" />
-            <span class="policy-detail-desc">
-              {{ rowDetailData?.name || rowDetailData?.id }}/{{ rowDetailData?.id }}（<span class="desc-status" :class="rowDetailData?.enabled ? 'enabled' : 'disabled'">{{ rowDetailData?.enabled ? '启用' : '停用' }}</span>）：<span class="desc-src">{{ rowDetailData?.srcZone || '-' }}，{{ (rowDetailData?.srcIp && rowDetailData.srcIp.length) ? rowDetailData.srcIp.join('，') : '-' }}</span>><span class="desc-dst">{{ rowDetailData?.dstZone || '-' }}，{{ (rowDetailData?.dstIp && rowDetailData.dstIp.length) ? rowDetailData.dstIp.join('，') : '-' }}</span>：<span class="desc-svc">{{ (rowDetailData?.service && rowDetailData.service.length) ? rowDetailData.service.join(',') : '-' }}</span>，<span class="desc-action" :class="rowDetailData?.action === 'allow' ? 'allow' : 'deny'">{{ rowDetailData?.action === 'allow' ? '允许' : '拒绝' }}</span>
-            </span>
-          </div>
-          <div class="policy-detail-header-right">
-            <span>首次命中时间：{{ rowDetailData?.hitFirstTime || '2026-03-06 11:10' }}</span>
-            <span>最近命中时间：{{ rowDetailData?.hitLastTime || '2026-03-07 12:10' }}</span>
-          </div>
-          <div class="policy-detail-header-actions">
-            <ElButton class="detail-max-btn" text @click="detailMaximized = !detailMaximized">
-              {{ detailMaximized ? '还原' : '最大化' }}
-            </ElButton>
-          </div>
-        </div>
-      </template>
-      <div v-if="rowDetailData" class="policy-detail-body">
-        <div class="policy-detail-content">
-          <div class="policy-detail-row">
-            <div class="policy-detail-section base-info">
-              <div class="section-title">基础信息</div>
-              <div class="info-grid">
-                <div class="info-row"><span class="info-k">防火墙</span><span class="info-v">{{ rowDetailData.deviceName || '-' }}</span></div>
-                <div class="info-row"><span class="info-k">源区域</span><span class="info-v">{{ rowDetailData.srcZone || '-' }}</span></div>
-                <div class="info-row"><span class="info-k">源IP</span><span class="info-v">{{ (rowDetailData.srcIp && rowDetailData.srcIp.length) ? rowDetailData.srcIp.join('，') : '-' }}</span></div>
-                <div class="info-row"><span class="info-k">目的区域</span><span class="info-v">{{ rowDetailData.dstZone || '-' }}</span></div>
-                <div class="info-row"><span class="info-k">目的IP</span><span class="info-v">{{ (rowDetailData.dstIp && rowDetailData.dstIp.length) ? rowDetailData.dstIp.join('，') : '-' }}</span></div>
-                <div class="info-row"><span class="info-k">优先级</span><span class="info-v">{{ rowDetailData.priority ?? '-' }}</span></div>
-                <div class="info-row"><span class="info-k">命中次数</span><span class="info-v">{{ rowDetailData.hitCount ?? '-' }}</span></div>
-                <div class="info-row"><span class="info-k">有效期</span><span class="info-v">-</span></div>
-              </div>
-              <div class="info-remark">
-                <span class="info-k">备注</span>
-                <span class="info-v">{{ rowDetailData.remark || '-' }}</span>
-              </div>
-              <div class="info-source">
-                <span class="info-k">源数据</span>
-                <pre class="info-v">{{ detailSourceData }}</pre>
-              </div>
-            </div>
-            <div class="policy-detail-section hit-info">
-              <div class="section-title">命中信息</div>
-              <div class="hit-bars">
-                <div v-for="h in detailHitInfo" :key="h.label" class="hit-item">
-                  <span class="hit-label">{{ h.label }}命中率</span>
-                  <div class="hit-bar-wrap">
-                    <ElProgress :percentage="h.percentage" :show-text="false" />
-                    <span class="hit-count">{{ h.count }}次</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="policy-detail-row">
-            <div class="policy-detail-section">
-              <div class="section-title">服务列表</div>
-              <div class="detail-table-wrap">
-                <ElTable :data="detailServiceList" border size="small" max-height="200">
-                  <ElTableColumn type="index" label="序号" width="60" />
-                  <ElTableColumn prop="serviceName" label="服务名称" min-width="100" />
-                  <ElTableColumn prop="dstPort" label="目的端口" width="90" />
-                  <ElTableColumn prop="protocol" label="协议" width="90" />
-                  <ElTableColumn prop="srcPort" label="源端口" width="90" />
-                  <ElTableColumn prop="dstIp" label="目的IP" min-width="120" />
-                  <ElTableColumn prop="icmpType" label="ICMP类型" width="90" />
-                  <ElTableColumn prop="icmpCode" label="ICMP编码" width="90" />
-                  <ElTableColumn prop="protocolNo" label="协议号" width="80" />
-                  <template #empty>
-                    <div class="table-empty">当前页没有数据</div>
-                  </template>
-                </ElTable>
-              </div>
-            </div>
-            <div class="policy-detail-section valid-ip">
-              <div class="section-title">
-                有效IP
-                <ElTooltip placement="top" effect="dark" popper-class="valid-ip-tooltip-popper">
-                  <template #content>
-                    <span class="valid-ip-tooltip-text">1、源区域与源IP有交叉部分为有效IP；<br />2、目的区域与目的IP交叉部分为有效目的IP</span>
-                  </template>
-                  <ElIcon class="valid-ip-tip"><InfoFilled /></ElIcon>
-                </ElTooltip>
-              </div>
-              <div class="valid-ip-body">
-                <div class="valid-ip-row">
-                  <span class="info-k">有效源IP</span>
-                  <span class="info-v">{{ (rowDetailData.srcIp && rowDetailData.srcIp[0]) || '192.168.11.0/24' }}</span>
-                </div>
-                <div class="valid-ip-row">
-                  <span class="info-k">有效目的IP</span>
-                  <span class="info-v">{{ (rowDetailData.dstIp && rowDetailData.dstIp[0]) || '10.0.0.0/8' }}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="policy-detail-row">
-            <div class="policy-detail-section">
-              <div class="section-title">引用对象</div>
-              <div class="detail-table-wrap">
-                <ElTable :data="detailRefObjects" border size="small" max-height="200">
-                  <ElTableColumn type="index" label="序号" width="60" />
-                  <ElTableColumn prop="type" label="类型" width="80" />
-                  <ElTableColumn prop="name" label="名称" min-width="100" />
-                  <ElTableColumn prop="members" label="成员" min-width="120" />
-                  <ElTableColumn prop="excluded" label="排除成员" min-width="100" />
-                  <ElTableColumn prop="effective" label="有效成员" min-width="120" />
-                  <ElTableColumn label="关联安全策略" min-width="140">
-                    <template #default="{ row }">
-                      <span v-for="(n, i) in (row.secPolicy || '').split(',').filter(Boolean)" :key="i">
-                        <a v-if="n" href="#" class="detail-link" @click.prevent="gotoSecPolicy(n)">{{ n }}</a><span v-if="(i as number) < (row.secPolicy || '').split(',').filter(Boolean).length - 1">，</span>
-                      </span>
-                      <span v-if="!row.secPolicy">-</span>
-                    </template>
-                  </ElTableColumn>
-                  <ElTableColumn label="关联NAT策略" min-width="140">
-                    <template #default="{ row }">
-                      <span v-for="(n, i) in (row.natPolicy || '').split(',').filter(Boolean)" :key="i">
-                        <a v-if="n" href="#" class="detail-link" @click.prevent="gotoNatPolicy(n)">{{ n }}</a><span v-if="(i as number) < (row.natPolicy || '').split(',').filter(Boolean).length - 1">，</span>
-                      </span>
-                      <span v-if="!row.natPolicy">-</span>
-                    </template>
-                  </ElTableColumn>
-                  <ElTableColumn prop="source" label="源数据" min-width="120" show-overflow-tooltip />
-                  <template #empty>
-                    <div class="table-empty">当前页没有数据</div>
-                  </template>
-                </ElTable>
-              </div>
-            </div>
-            <div class="policy-detail-section">
-              <div class="section-title">策略访问</div>
-              <div class="detail-table-wrap">
-                <ElTable :data="detailAccessList" border size="small" max-height="200">
-                  <ElTableColumn type="index" label="序号" width="60" />
-                  <ElTableColumn prop="srcIp" label="源IP" min-width="100" />
-                  <ElTableColumn prop="natSrcIp" label="转换前源IP" min-width="110" />
-                  <ElTableColumn prop="dstIp" label="目的IP" min-width="100" />
-                  <ElTableColumn prop="transformDest" label="转换目的信息" min-width="120" />
-                  <ElTableColumn prop="dstPort" label="目的端口" width="90" />
-                  <ElTableColumn prop="protocol" label="协议" width="80" />
-                  <ElTableColumn prop="firstTime" label="首次发现时间" width="120" />
-                  <ElTableColumn prop="lastTime" label="最近发现时间" width="120" />
-                  <ElTableColumn prop="count" label="发现次数" width="90" />
-                  <ElTableColumn prop="firstLink" label="首次发现连路" min-width="100" />
-                  <template #empty>
-                    <div class="table-empty">当前页没有数据</div>
-                  </template>
-                </ElTable>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </ElDialog>
+      :row="rowDetailData"
+      @optimize-open="(row, type) => openOptimizeDialog(row, type)"
+      @archive-edit="(row) => openArchiveEdit(row)"
+      @goto-sec-policy="(name) => gotoSecPolicy(name)"
+      @goto-nat-policy="(name) => gotoNatPolicy(name)"
+    />
     <ElDialog
       v-model="scoreReportVisible"
       width="720px"
@@ -4301,59 +6406,59 @@ doSearch({ skipEmptyCheck: true });
                 当前策略暂无优化建议
               </div>
               <div v-else class="optimize-types">
-                <ElButton
+                <ElTag
                   v-for="typ in optimizeCurrentTypes"
                   :key="typ"
                   size="small"
-                  :type="optimizeSelectedType === typ ? 'primary' : 'default'"
+                  :type="optimizeSelectedType === typ ? 'primary' : 'info'"
+                  :effect="optimizeSelectedType === typ ? 'dark' : 'plain'"
+                  class="optimize-type-tag"
                   @click="optimizeSelectedType = typ"
                 >
                   {{ typ }}
-                </ElButton>
+                </ElTag>
               </div>
               <div v-if="optimizeCurrentTypes.length > 0" class="optimize-suggestion">{{ optimizeSuggestion }}</div>
 
-              <div class="optimize-panel__sub-head">
-                <div class="optimize-panel__sub-title">策略信息</div>
-                <div class="optimize-origin-actions">
-                  <ElButton size="small" @click="showOriginalConfig(optimizeDialogRow, '当前策略')">当前原始配置</ElButton>
-                  <ElButton
-                    v-if="optimizeTypeSupportsCompare && optimizeRelatedRows.length"
-                    size="small"
-                    @click="showOriginalConfig(optimizeRelatedRows[0] ?? null, '对比策略')"
-                  >
-                    对比原始配置
-                  </ElButton>
-                  <ElButton size="small" @click="openConfigCompare">配置对比</ElButton>
-                </div>
-              </div>
-              <div class="optimize-compare">
-                <div class="optimize-compare__head">
-                  <span>字段</span>
-                  <span>当前策略</span>
-                  <span>相关策略</span>
-                </div>
-                <div
-                  v-for="peer in optimizeTypeSupportsCompare && optimizeRelatedRows.length ? optimizeRelatedRows : [null]"
-                  :key="peer?.id || 'empty-peer'"
-                  class="optimize-compare__block"
-                >
-                  <div
-                    v-for="f in optimizeCompareFields"
-                    :key="`${peer?.id || 'empty-peer'}-${f.key}`"
-                    class="optimize-compare__row"
-                    :class="{ 'is-diff': optimizeDifferent(optimizeDialogRow, peer, f.key) }"
-                  >
-                    <span class="optimize-compare__k">{{ f.label }}</span>
-                    <span class="optimize-compare__v" :title="optimizeFieldValue(optimizeDialogRow, f.key)">
-                      {{ optimizeFieldValue(optimizeDialogRow, f.key) }}
-                    </span>
-                    <span class="optimize-compare__v" :title="optimizeFieldValue(peer, f.key)">
-                      {{ optimizeFieldValue(peer, f.key) }}
-                    </span>
+              <template v-if="optimizeSelectedAction === '收敛'">
+                <PolicyConvergeInfo :converge="optimizeConverge" />
+              </template>
+              <template v-else>
+                <div class="optimize-panel__sub-head">
+                  <div class="optimize-panel__sub-title">策略信息</div>
+                  <div class="optimize-origin-actions">
+                    <ElButton size="small" @click="showOriginalConfig(optimizeDialogRow, '当前策略')">当前原始配置</ElButton>
+                    <ElButton size="small" @click="openConfigCompare">配置对比</ElButton>
                   </div>
                 </div>
-              </div>
+                <div class="optimize-compare">
+                  <div class="optimize-compare__head">
+                    <span>字段</span>
+                    <span>当前策略</span>
+                    <span>相关策略</span>
+                  </div>
+                  <div
+                    v-for="peer in optimizeTypeSupportsCompare && optimizeRelatedRows.length ? optimizeRelatedRows : [null]"
+                    :key="peer?.id || 'empty-peer'"
+                    class="optimize-compare__block"
+                  >
+                    <div
+                      v-for="f in optimizeCompareFields"
+                      :key="`${peer?.id || 'empty-peer'}-${f.key}`"
+                      class="optimize-compare__row"
+                      :class="{ 'is-diff': optimizeDifferent(optimizeDialogRow, peer, f.key) }"
+                    >
+                      <span class="optimize-compare__k">{{ f.label }}</span>
+                      <span class="optimize-compare__v" :title="optimizeFieldValue(optimizeDialogRow, f.key)">
+                        {{ optimizeFieldValue(optimizeDialogRow, f.key) }}
+                      </span>
+                      <span class="optimize-compare__v" :title="optimizeFieldValue(peer, f.key)">
+                        {{ optimizeFieldValue(peer, f.key) }}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </template>
             </div>
           </div>
 
@@ -4385,42 +6490,8 @@ doSearch({ skipEmptyCheck: true });
                 </div>
               </div>
 
-              <div v-else-if="optimizeSelectedAction === '收敛'" class="optimize-form">
-                <div class="optimize-form__row">
-                  <span>采集时间范围</span>
-                  <ElSelect v-model="optimizeConvergeForm.range" style="width: 220px">
-                    <ElOption label="最近7天" value="最近7天" />
-                    <ElOption label="最近30天" value="最近30天" />
-                    <ElOption label="最近90天" value="最近90天" />
-                  </ElSelect>
-                  <span>服务访问top</span>
-                  <ElSelect v-model="optimizeConvergeForm.serviceTop" style="width: 140px">
-                    <ElOption :label="10" :value="10" />
-                    <ElOption :label="20" :value="20" />
-                    <ElOption :label="50" :value="50" />
-                  </ElSelect>
-                </div>
-                <div class="optimize-form__row">
-                  <span>收敛方式</span>
-                  <ElSelect v-model="optimizeConvergeForm.strategy" style="width: 220px">
-                    <ElOption label="按命中优先保留" value="按命中优先保留" />
-                    <ElOption label="按最小权限收敛" value="按最小权限收敛" />
-                  </ElSelect>
-                  <span>合并方式</span>
-                  <ElSelect v-model="optimizeConvergeForm.mergeMode" style="width: 220px">
-                    <ElOption label="同区域同动作合并" value="同区域同动作合并" />
-                    <ElOption label="同方向策略合并" value="同方向策略合并" />
-                  </ElSelect>
-                </div>
-                <div class="optimize-form__row">
-                  <span>子网掩码</span>
-                  <ElSelect v-model="optimizeConvergeForm.mask" style="width: 140px">
-                    <ElOption label="/32" value="/32" />
-                    <ElOption label="/24" value="/24" />
-                    <ElOption label="/16" value="/16" />
-                  </ElSelect>
-                  <ElButton type="primary" @click="confirmConverge">确定</ElButton>
-                </div>
+              <div v-else-if="optimizeSelectedAction === '收敛'" class="optimize-form optimize-form--converge">
+                <PolicyConvergeCommand :converge="optimizeConverge" />
               </div>
 
               <div v-else-if="optimizeSelectedAction === '备注'" class="optimize-form">
@@ -4449,10 +6520,10 @@ doSearch({ skipEmptyCheck: true });
                 </div>
               </div>
 
-              <ElDivider class="optimize-command-divider" />
-              <div class="optimize-panel__title optimize-panel__title--command">配置命令</div>
+              <ElDivider v-if="optimizeSelectedAction !== '收敛'" class="optimize-command-divider" />
+              <div v-if="optimizeSelectedAction !== '收敛'" class="optimize-panel__title optimize-panel__title--command">配置命令</div>
 
-              <div class="optimize-command-box">
+              <div v-if="optimizeSelectedAction !== '收敛'" class="optimize-command-box">
                 <div v-if="optimizeSelectedAction === '加白'" class="optimize-command-empty">选中操作无需生成命令</div>
                 <ElInput
                   v-else-if="optimizeShowCommandArea"
@@ -4471,7 +6542,7 @@ doSearch({ skipEmptyCheck: true });
                 <div v-else class="optimize-command-empty">当前操作尚未生成命令。</div>
               </div>
 
-              <div v-if="optimizeConfigSummary" class="optimize-config-summary">{{ optimizeConfigSummary }}</div>
+              <div v-if="optimizeConfigSummary && optimizeSelectedAction !== '收敛'" class="optimize-config-summary">{{ optimizeConfigSummary }}</div>
             </div>
           </div>
         </div>
@@ -4488,7 +6559,7 @@ doSearch({ skipEmptyCheck: true });
           >
             保存
           </ElButton>
-          <template v-else>
+          <template v-else-if="optimizeSelectedAction !== '收敛'">
             <ElButton type="primary" @click="directDispatchOptimize">直接下发</ElButton>
             <ElButton type="primary" plain @click="ticketDispatchOptimize">工单下发</ElButton>
           </template>
@@ -4496,7 +6567,7 @@ doSearch({ skipEmptyCheck: true });
       </template>
     </ElDialog>
 
-    <ElDialog v-model="optimizeOriginalConfigVisible" width="760px">
+    <ElDialog v-model="optimizeOriginalConfigVisible" width="800px">
       <template #header="{ titleId, titleClass }">
         <div class="optimize-origin-dialog__header">
           <span :id="titleId" :class="titleClass">{{ optimizeOriginalConfigTitle }}</span>
@@ -4582,28 +6653,8 @@ doSearch({ skipEmptyCheck: true });
           </div>
         </div>
         <div class="archive-edit-row">
-          <span class="archive-edit-label">业务员系统</span>
-          <ElInput v-model="archiveBatchForm.business" placeholder="留空不更新" clearable />
-        </div>
-        <div class="archive-edit-row">
-          <span class="archive-edit-label">用途</span>
-          <ElInput v-model="archiveBatchForm.purpose" placeholder="留空不更新" clearable />
-        </div>
-        <div class="archive-edit-row">
-          <span class="archive-edit-label">申请人</span>
-          <ElInput v-model="archiveBatchForm.applicant" placeholder="留空不更新" clearable />
-        </div>
-        <div class="archive-edit-row">
-          <span class="archive-edit-label">负责人</span>
-          <ElInput v-model="archiveBatchForm.owner" placeholder="留空不更新" clearable />
-        </div>
-        <div class="archive-edit-row">
-          <span class="archive-edit-label">工单号</span>
-          <ElInput v-model="archiveBatchForm.ticket" placeholder="留空不更新" clearable />
-        </div>
-        <div class="archive-edit-row">
-          <span class="archive-edit-label">执行人/日期</span>
-          <ElInput v-model="archiveBatchForm.executorDate" placeholder="留空不更新" clearable />
+          <span class="archive-edit-label">工单信息</span>
+          <ElInput v-model="archiveBatchWorkOrderInfo" placeholder="业务系统｜用途｜申请人｜负责人｜工单号｜执行人/日期" clearable />
         </div>
       </div>
       <template #footer>
@@ -4653,28 +6704,8 @@ doSearch({ skipEmptyCheck: true });
           </ElDialog>
         </div>
         <div class="archive-edit-row">
-          <span class="archive-edit-label">业务员系统</span>
-          <ElInput v-model="archiveForm.business" placeholder="请输入" clearable />
-        </div>
-        <div class="archive-edit-row">
-          <span class="archive-edit-label">用途</span>
-          <ElInput v-model="archiveForm.purpose" placeholder="请输入" clearable />
-        </div>
-        <div class="archive-edit-row">
-          <span class="archive-edit-label">申请人</span>
-          <ElInput v-model="archiveForm.applicant" placeholder="请输入" clearable />
-        </div>
-        <div class="archive-edit-row">
-          <span class="archive-edit-label">负责人</span>
-          <ElInput v-model="archiveForm.owner" placeholder="请输入" clearable />
-        </div>
-        <div class="archive-edit-row">
-          <span class="archive-edit-label">工单号</span>
-          <ElInput v-model="archiveForm.ticket" placeholder="请输入" clearable />
-        </div>
-        <div class="archive-edit-row">
-          <span class="archive-edit-label">执行人/日期</span>
-          <ElInput v-model="archiveForm.executorDate" placeholder="请输入" clearable />
+          <span class="archive-edit-label">工单信息</span>
+          <ElInput v-model="archiveWorkOrderInfo" placeholder="业务系统｜用途｜申请人｜负责人｜工单号｜执行人/日期" clearable />
         </div>
         <div class="archive-edit-row archive-edit-row--readonly">
           <span class="archive-edit-label">
@@ -4695,13 +6726,13 @@ doSearch({ skipEmptyCheck: true });
           <ElInput :model-value="archiveEditRow?.policyGroupTitle || ''" readonly placeholder="-" />
         </div>
         <div class="archive-edit-row">
-          <span class="archive-edit-label">专线</span>
-          <div class="archive-edit-lines-wrap">
-            <ElInput :model-value="(archiveEditRow?.lines || []).join('，')" readonly placeholder="-" />
+          <span class="archive-edit-label">
+            <span>专线</span>
             <ElTooltip content="专线自动关联仅作回显，暂不支持手动编辑，若未开通专线业务可忽略该配置" placement="top">
               <ElIcon class="archive-lines-tip"><InfoFilled /></ElIcon>
             </ElTooltip>
-          </div>
+          </span>
+          <ElInput :model-value="(archiveEditRow?.lines || []).join('，')" readonly placeholder="-" />
         </div>
       </div>
       <template #footer>
@@ -4794,6 +6825,164 @@ doSearch({ skipEmptyCheck: true });
         <ElButton type="primary" @click="confirmClosePolicy">确定关闭</ElButton>
       </template>
     </ElDialog>
+
+    <!-- 列设置弹窗 -->
+    <ElDialog
+      v-model="columnSettingVisible"
+      title="列设置"
+      width="560px"
+      :close-on-click-modal="false"
+    >
+      <div class="column-setting-panel">
+        <div class="column-setting-header">
+          <ElInput
+            v-model="columnSettingKeyword"
+            placeholder="输入关键字"
+            size="small"
+            clearable
+            class="column-setting-search"
+            @keydown.enter="filterColumnList"
+          >
+            <template #prefix>
+              <ElIcon><Search /></ElIcon>
+            </template>
+          </ElInput>
+          <div class="column-setting-tpl">
+            <ElSelect
+              v-model="columnSettingTemplate"
+              size="small"
+              placeholder="模版"
+              class="column-setting-select"
+              @change="onColumnTemplateChange"
+            >
+              <ElOption
+                v-for="t in columnTemplates"
+                :key="t.id"
+                :label="t.name"
+                :value="t.id"
+              />
+            </ElSelect>
+          </div>
+        </div>
+        <div class="column-setting-batch">
+          <ElTooltip content="隐藏" placement="top">
+            <span class="column-setting-batch-icon" @click="batchColumnOp('hide')">
+              <ElIcon :size="18"><Hide /></ElIcon>
+            </span>
+          </ElTooltip>
+          <ElTooltip content="显示" placement="top">
+            <span class="column-setting-batch-icon" @click="batchColumnOp('show')">
+              <ElIcon :size="18"><View /></ElIcon>
+            </span>
+          </ElTooltip>
+          <ElTooltip content="置顶" placement="top">
+            <span class="column-setting-batch-icon" @click="batchColumnOp('pinTop')">
+              <ElIcon :size="18"><Top /></ElIcon>
+            </span>
+          </ElTooltip>
+          <ElTooltip content="置底" placement="top">
+            <span class="column-setting-batch-icon" @click="batchColumnOp('pinBottom')">
+              <ElIcon :size="18"><Bottom /></ElIcon>
+            </span>
+          </ElTooltip>
+          <ElTooltip content="上移" placement="top">
+            <span class="column-setting-batch-icon" @click="batchColumnOp('moveUp')">
+              <ElIcon :size="18"><ArrowUp /></ElIcon>
+            </span>
+          </ElTooltip>
+          <ElTooltip content="下移" placement="top">
+            <span class="column-setting-batch-icon" @click="batchColumnOp('moveDown')">
+              <ElIcon :size="18"><ArrowDown /></ElIcon>
+            </span>
+          </ElTooltip>
+        </div>
+        <div class="column-setting-list">
+          <div class="column-setting-list-header">
+            <span class="col-check">固定列</span>
+            <span class="col-num">#</span>
+            <span class="col-name">表头名称</span>
+            <span class="col-vis">隐藏/显示</span>
+            <span class="col-fix">固定位置</span>
+          </div>
+          <template v-for="(col, idx) in filteredColumnDefs" :key="col.key">
+            <div class="column-setting-row">
+              <span class="col-check">
+                <ElCheckbox v-model="col.checked" />
+              </span>
+              <span class="col-num">{{ idx + 1 }}</span>
+              <span class="col-name">{{ col.label }}</span>
+              <span class="col-vis">
+                <ElSwitch
+                  :model-value="col.visible"
+                  size="small"
+                  @update:model-value="(v) => onColumnVisibleChange(col, !!v)"
+                />
+              </span>
+              <span class="col-fix">
+                <span class="column-fix-seg">
+                  <ElTooltip content="左固定" placement="top">
+                    <span
+                      class="column-fix-seg__btn"
+                      :class="{ 'is-active': col.fixed === 'left' }"
+                      @click="col.fixed = 'left'"
+                    >
+                      <ElIcon :size="16"><DArrowLeft /></ElIcon>
+                    </span>
+                  </ElTooltip>
+                  <ElTooltip content="不固定" placement="top">
+                    <span
+                      class="column-fix-seg__btn"
+                      :class="{ 'is-active': col.fixed === false || col.fixed === '' }"
+                      @click="col.fixed = false"
+                    >
+                      <ElIcon :size="16"><Rank /></ElIcon>
+                    </span>
+                  </ElTooltip>
+                  <ElTooltip content="右固定" placement="top">
+                    <span
+                      class="column-fix-seg__btn"
+                      :class="{ 'is-active': col.fixed === 'right' }"
+                      @click="col.fixed = 'right'"
+                    >
+                      <ElIcon :size="16"><DArrowRight /></ElIcon>
+                    </span>
+                  </ElTooltip>
+                </span>
+              </span>
+            </div>
+            <!-- 子字段控制暂隐藏 -->
+            <!-- <template v-if="isMultiFieldColumnDef(col)">
+              <div
+                v-for="f in col.fields"
+                :key="col.key + '-' + f.key"
+                class="column-setting-subrow"
+              >
+                <span class="col-check" />
+                <span class="col-num" />
+                <span class="col-name col-name--sub">{{ f.label }}</span>
+                <span class="col-vis">
+                  <ElSwitch
+                    :model-value="f.visible"
+                    size="small"
+                    @update:model-value="(v) => onFieldVisibleChange(col, f.key, !!v)"
+                  />
+                </span>
+                <span class="col-fix" />
+              </div>
+            </template> -->
+          </template>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="column-setting-dialog-footer">
+          <ElButton @click="openSaveColumnTemplate">另存为</ElButton>
+          <ElButton @click="resetColumnTemplate">重置</ElButton>
+          <ElButton type="primary" @click="columnSettingVisible = false">保存</ElButton>
+        </div>
+      </template>
+    </ElDialog>
+
     <ElDialog v-model="saveTemplateVisible" title="另存为列设置模版" width="400px">
       <ElInput v-model="saveTemplateName" placeholder="输入模版名称" clearable @keydown.enter="saveColumnTemplate" />
       <template #footer>
@@ -4988,35 +7177,1330 @@ doSearch({ skipEmptyCheck: true });
     </ElDialog>
 
     <!-- 命中分析弹窗 -->
-    <ElDialog v-model="hitAnalysisVisible" title="命中分析" width="720px" destroy-on-close>
-      <div v-if="hitAnalysisRowData" class="hit-analysis-dialog-body">
-        <p class="hit-analysis-dialog-placeholder">
-          命中分析内容待补充<br />
-          策略：{{ hitAnalysisRowData.name }}（{{ hitAnalysisRowData.id }}）
-        </p>
+    <ElDialog
+      v-model="hitAnalysisVisible"
+      title="命中分析"
+      :fullscreen="true"
+      class="hit-analysis-dialog"
+      destroy-on-close
+    >
+      <template #header="{ titleId, titleClass }">
+        <div class="hit-analysis-dialog-header">
+          <span :id="titleId" :class="titleClass">命中分析</span>
+          <DialogPrototypeDoc doc-key="policy-analysis-hit-analysis" business-short-name="安全策略" />
+        </div>
+      </template>
+      <div v-if="hitAnalysisRowData && hitAnalysisData" class="hit-analysis-dialog-body">
+        <!-- 策略信息紧凑条：名称｜ID：源》目的：服务 -->
+        <div class="hit-analysis-policy-bar">
+          <span class="policy-bar-name">{{ hitAnalysisRowData.name || '-' }}</span>
+          <span class="policy-bar-sep">｜</span>
+          <span class="policy-bar-id">{{ hitAnalysisRowData.id || '-' }}</span>
+          <span class="policy-bar-colon">：</span>
+          <span class="policy-bar-addr policy-bar-addr--src">{{ (hitAnalysisRowData.srcIp && hitAnalysisRowData.srcIp.length) ? hitAnalysisRowData.srcIp.join('，') : '-' }}</span>
+          <span class="policy-bar-arrow">》</span>
+          <span class="policy-bar-addr policy-bar-addr--dst">{{ (hitAnalysisRowData.dstIp && hitAnalysisRowData.dstIp.length) ? hitAnalysisRowData.dstIp.join('，') : '-' }}</span>
+          <span class="policy-bar-colon">：</span>
+          <span class="policy-bar-addr policy-bar-addr--svc">{{ (hitAnalysisRowData.service && hitAnalysisRowData.service.length) ? hitAnalysisRowData.service.join('，') : '-' }}</span>
+        </div>
+
+        <!-- 全局工具栏：时间选择器（左）+ 操作icon（右） -->
+        <div class="hit-analysis-toolbar">
+          <div class="hit-analysis-toolbar-left">
+            <div class="trend-time-tabs">
+              <span
+                v-for="opt in trendTimeOptions"
+                :key="opt.value"
+                class="trend-time-tab"
+                :class="{ 'is-active': trendTimeQuickKey === opt.value }"
+                @click="applyTrendTimeQuick(opt.value)"
+              >{{ opt.label }}</span>
+            </div>
+            <ElPopover
+              v-model:visible="trendTimePickerVisible"
+              placement="bottom-start"
+              :width="680"
+              trigger="click"
+              popper-class="trend-time-popover"
+            >
+              <template #reference>
+                <span class="trend-time-range-clickable">{{ trendTimeStart }} – {{ trendTimeEnd }}</span>
+              </template>
+              <div class="trend-time-picker-popup">
+                <div class="picker-popup-left">
+                  <div
+                    v-for="opt in allTrendTimeOptions"
+                    :key="opt.value"
+                    class="picker-quick-item"
+                    :class="{ 'is-active': trendTimeQuickKey === opt.value }"
+                    @click="applyTrendTimeQuick(opt.value)"
+                  >{{ opt.label }}</div>
+                </div>
+                <div class="picker-popup-right">
+                  <div class="picker-custom-row">
+                    <ElInput
+                      :model-value="trendDateRange ? trendDateRange[0]?.toISOString().slice(0,10) : ''"
+                      placeholder="开始日期"
+                      size="small"
+                      readonly
+                    />
+                    <span class="picker-time-sep">{{ trendDateRange ? trendDateRange[0]?.toTimeString().slice(0,8) : '00:00:00' }}</span>
+                    <span class="picker-arrow">→</span>
+                    <ElInput
+                      :model-value="trendDateRange ? trendDateRange[1]?.toISOString().slice(0,10) : ''"
+                      placeholder="结束日期"
+                      size="small"
+                      readonly
+                    />
+                    <span class="picker-time-sep">{{ trendDateRange ? trendDateRange[1]?.toTimeString().slice(0,8) : '00:00:00' }}</span>
+                  </div>
+                  <div style="margin-top:8px;">
+                    <ElDatePicker
+                      v-model="trendDateRange"
+                      type="daterange"
+                      range-separator="至"
+                      start-placeholder="开始日期"
+                      end-placeholder="结束日期"
+                      @change="onTrendDateRangeChange"
+                    />
+                  </div>
+                </div>
+              </div>
+              <div class="picker-popup-footer">
+                <ElButton size="small" @click="trendTimePickerVisible = false">清空</ElButton>
+                <ElButton size="small" type="primary" @click="onPickerConfirm">确定</ElButton>
+              </div>
+            </ElPopover>
+          </div>
+          <div class="hit-analysis-toolbar-actions">
+            <ElButton type="primary" size="small" @click="openReportDownloadDialog">
+              <ElIcon><Download /></ElIcon>下载报告
+            </ElButton>
+          </div>
+        </div>
+
+        <!-- 排序字段配置 -->
+        <div class="hit-analysis-sort-config">
+          <span class="hit-analysis-sort-config__label">排序字段</span>
+          <ElRadioGroup v-model="hitAnalysisSortField" size="small">
+            <ElRadioButton
+              v-for="opt in HIT_SORT_FIELD_OPTIONS"
+              :key="opt.value"
+              :value="opt.value"
+            >{{ opt.label }}</ElRadioButton>
+          </ElRadioGroup>
+        </div>
+
+        <!-- 命中趋势图（整行） -->
+        <div class="hit-analysis-trend hit-analysis-trend--full">
+          <div class="hit-analysis-section-title-row">
+            <span class="hit-analysis-section-title">命中趋势</span>
+          </div>
+          <div id="hit-analysis-trend-chart" class="hit-analysis-chart trend-chart"></div>
+        </div>
+
+        <!-- 源IP命中 -->
+        <div class="hit-analysis-rank-row">
+          <div class="hit-analysis-rank-block">
+            <div class="hit-analysis-rank-header">
+              <span class="hit-analysis-section-title">源IP</span>
+              <div class="hit-analysis-rank-stats">
+                <ElTag size="small" :type="getHitRateTagType(computedHitRates?.src.rate)" effect="light">命中率：{{ computedHitRates?.src.rate != null ? computedHitRates.src.rate + '%' : '—' }}</ElTag>
+              </div>
+              <ElButton size="small" type="primary" :disabled="!((computedHitRates?.src.totalHitCount ?? 0) > 0) || computedHitRates?.src.rate === 100" @click="openHitConverge('srcIp')">收敛</ElButton>
+              <ElTooltip placement="top" effect="light" :disabled="rawSrcLines.length <= 3">
+                <template #content>
+                  <div class="hit-raw-lines">
+                    <div v-for="(line, idx) in rawSrcLines" :key="idx">{{ line }}</div>
+                  </div>
+                </template>
+                <span v-if="rawSrcInline" class="hit-analysis-raw-inline">原始：{{ rawSrcInline }}</span>
+              </ElTooltip>
+            </div>
+            <div class="hit-analysis-rank-body">
+              <div class="hit-analysis-rank-chart-toggle">
+                <ElTooltip :content="srcPieExpanded ? '收起饼图' : '展开饼图'" placement="top">
+                  <ElButton link class="chart-collapse-btn" @click="srcPieExpanded = !srcPieExpanded">
+                    <ElIcon :size="14"><DArrowLeft v-if="srcPieExpanded" /><DArrowRight v-else /></ElIcon>
+                  </ElButton>
+                </ElTooltip>
+              </div>
+              <div v-if="srcPieExpanded" class="hit-analysis-rank-chart-wrap">
+                <div class="hit-analysis-rank-chart-head">
+                  <ElRadioGroup v-model="srcPieRange" size="small" class="hit-analysis-rank-toggle">
+                    <ElRadioButton value="top">前10</ElRadioButton>
+                    <ElRadioButton value="bottom">后10</ElRadioButton>
+                  </ElRadioGroup>
+                </div>
+                <div id="hit-analysis-src-pie" class="hit-analysis-chart pie-chart"></div>
+              </div>
+              <div class="hit-analysis-rank-table-wrap">
+                <ElTable :data="sortedHitAnalysisData?.srcIpHits ?? []" border size="small" max-height="280" style="width:100%">
+                  <ElTableColumn type="index" label="序号" width="50" />
+                  <ElTableColumn label="IP" min-width="120">
+                    <template #default="{ row }">
+                      <span class="hit-rank-ip-cell">
+                        <IpIdentityIcon :ips="row.name ? [row.name] : []" />
+                        <span>{{ row.name }}</span>
+                      </span>
+                    </template>
+                  </ElTableColumn>
+                  <ElTableColumn prop="hitCount" label="命中次数" min-width="90" sortable />
+                  <ElTableColumn prop="lastHitTime" label="最近命中时间" min-width="150" sortable />
+                </ElTable>
+              </div>
+            </div>
+          </div>
+        </div>
+        <!-- 目的IP命中 -->
+        <div class="hit-analysis-rank-row">
+          <div class="hit-analysis-rank-block">
+            <div class="hit-analysis-rank-header">
+              <span class="hit-analysis-section-title">目的IP</span>
+              <div class="hit-analysis-rank-stats">
+                <ElTag size="small" :type="getHitRateTagType(computedHitRates?.dst.rate)" effect="light">命中率：{{ computedHitRates?.dst.rate != null ? computedHitRates.dst.rate + '%' : '—' }}</ElTag>
+              </div>
+              <ElButton size="small" type="primary" :disabled="!((computedHitRates?.dst.totalHitCount ?? 0) > 0) || computedHitRates?.dst.rate === 100" @click="openHitConverge('dstIp')">收敛</ElButton>
+              <ElTooltip placement="top" effect="light" :disabled="rawDstLines.length <= 3">
+                <template #content>
+                  <div class="hit-raw-lines">
+                    <div v-for="(line, idx) in rawDstLines" :key="idx">{{ line }}</div>
+                  </div>
+                </template>
+                <span v-if="rawDstInline" class="hit-analysis-raw-inline">原始：{{ rawDstInline }}</span>
+              </ElTooltip>
+            </div>
+            <div class="hit-analysis-rank-body">
+              <div class="hit-analysis-rank-chart-toggle">
+                <ElTooltip :content="dstPieExpanded ? '收起饼图' : '展开饼图'" placement="top">
+                  <ElButton link class="chart-collapse-btn" @click="dstPieExpanded = !dstPieExpanded">
+                    <ElIcon :size="14"><DArrowLeft v-if="dstPieExpanded" /><DArrowRight v-else /></ElIcon>
+                  </ElButton>
+                </ElTooltip>
+              </div>
+              <div v-if="dstPieExpanded" class="hit-analysis-rank-chart-wrap">
+                <div class="hit-analysis-rank-chart-head">
+                  <ElRadioGroup v-model="dstPieRange" size="small" class="hit-analysis-rank-toggle">
+                    <ElRadioButton value="top">前10</ElRadioButton>
+                    <ElRadioButton value="bottom">后10</ElRadioButton>
+                  </ElRadioGroup>
+                </div>
+                <div id="hit-analysis-dst-pie" class="hit-analysis-chart pie-chart"></div>
+              </div>
+              <div class="hit-analysis-rank-table-wrap">
+                <ElTable :data="sortedHitAnalysisData?.dstIpHits ?? []" border size="small" max-height="280" style="width:100%">
+                  <ElTableColumn type="index" label="序号" width="50" />
+                  <ElTableColumn label="IP" min-width="120">
+                    <template #default="{ row }">
+                      <span class="hit-rank-ip-cell">
+                        <IpIdentityIcon :ips="row.name ? [row.name] : []" />
+                        <span>{{ row.name }}</span>
+                      </span>
+                    </template>
+                  </ElTableColumn>
+                  <ElTableColumn prop="hitCount" label="命中次数" min-width="90" sortable />
+                  <ElTableColumn prop="lastHitTime" label="最近命中时间" min-width="150" sortable />
+                </ElTable>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hit-analysis-rank-row">
+          <!-- 目的端口命中 -->
+          <div class="hit-analysis-rank-block">
+            <div class="hit-analysis-rank-header">
+              <span class="hit-analysis-section-title">目的端口</span>
+              <div class="hit-analysis-rank-stats">
+                <ElTag size="small" :type="getHitRateTagType(computedHitRates?.port.rate)" effect="light">命中率：{{ computedHitRates?.port.rate != null ? computedHitRates.port.rate + '%' : '—' }}</ElTag>
+              </div>
+              <ElButton size="small" type="primary" :disabled="!((computedHitRates?.port.totalHitCount ?? 0) > 0) || computedHitRates?.port.rate === 100" @click="openHitConverge('dstPort')">收敛</ElButton>
+              <ElTooltip placement="top" effect="light" :disabled="rawPortLines.length <= 3">
+                <template #content>
+                  <div class="hit-raw-lines">
+                    <div v-for="(line, idx) in rawPortLines" :key="idx">{{ line }}</div>
+                  </div>
+                </template>
+                <span v-if="rawPortInline" class="hit-analysis-raw-inline">原始：{{ rawPortInline }}</span>
+              </ElTooltip>
+            </div>
+            <div class="hit-analysis-rank-body">
+              <div class="hit-analysis-rank-chart-toggle">
+                <ElTooltip :content="portPieExpanded ? '收起饼图' : '展开饼图'" placement="top">
+                  <ElButton link class="chart-collapse-btn" @click="portPieExpanded = !portPieExpanded">
+                    <ElIcon :size="14"><DArrowLeft v-if="portPieExpanded" /><DArrowRight v-else /></ElIcon>
+                  </ElButton>
+                </ElTooltip>
+              </div>
+              <div v-if="portPieExpanded" class="hit-analysis-rank-chart-wrap">
+                <div class="hit-analysis-rank-chart-head">
+                  <ElRadioGroup v-model="portPieRange" size="small" class="hit-analysis-rank-toggle">
+                    <ElRadioButton value="top">前10</ElRadioButton>
+                    <ElRadioButton value="bottom">后10</ElRadioButton>
+                  </ElRadioGroup>
+                </div>
+                <div id="hit-analysis-dst-port-pie" class="hit-analysis-chart pie-chart"></div>
+              </div>
+              <div class="hit-analysis-rank-table-wrap">
+                <ElTable :data="sortedHitAnalysisData?.dstPortHits ?? []" border size="small" max-height="280" style="width:100%">
+                  <ElTableColumn type="index" label="序号" width="50" />
+                  <ElTableColumn prop="name" label="端口" min-width="80" />
+                  <ElTableColumn prop="hitCount" label="命中次数" min-width="90" sortable />
+                  <ElTableColumn prop="lastHitTime" label="最近命中时间" min-width="150" sortable />
+                </ElTable>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- 策略命中信息 -->
+        <div class="hit-analysis-section">
+          <div class="hit-analysis-section-title-row">
+            <span class="hit-analysis-section-title">策略命中信息</span>
+            <span class="hit-stats">
+              <ElTag size="small" :type="(hitAnalysisRowData.hitCount ?? 0) > 0 ? undefined : 'info'" effect="light">命中次数：{{ formatHitCount(hitAnalysisRowData.hitCount) || '-' }}</ElTag>
+              <ElTag size="small" :type="getHitRateTagType(hitAnalysisRowData.hitPolicyRate)" effect="light">命中率：{{ hitAnalysisRowData.hitPolicyRate ?? '-' }}%</ElTag>
+            </span>
+            <ElButton size="small" type="primary" :disabled="!((hitAnalysisRowData.hitPolicyRate ?? 100) > 0 && (hitAnalysisRowData.hitPolicyRate ?? 100) < 100 && (hitAnalysisRowData.hitCount ?? 0) > 0)" @click="openHitConverge('policy')">收敛</ElButton>
+          </div>
+          <div class="detail-table-wrap hit-analysis-access-table">
+            <ElTable :data="sortedHitAnalysisData?.accessList ?? []" border size="small" max-height="200">
+              <ElTableColumn type="index" label="序号" width="50" />
+              <ElTableColumn label="源IP" min-width="100">
+                <template #default="{ row }">
+                  <span class="hit-rank-ip-cell">
+                    <IpIdentityIcon :ips="row.srcIp ? [row.srcIp] : []" />
+                    <span>{{ row.srcIp }}</span>
+                  </span>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn label="目的IP" min-width="100">
+                <template #default="{ row }">
+                  <span class="hit-rank-ip-cell">
+                    <IpIdentityIcon :ips="row.dstIp ? [row.dstIp] : []" />
+                    <span>{{ row.dstIp }}</span>
+                  </span>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn prop="dstPort" label="端口" width="70" />
+              <ElTableColumn prop="protocol" label="协议" width="70" />
+              <ElTableColumn label="snat" min-width="110">
+                <template #default="{ row }">
+                  <span class="hit-rank-ip-cell">
+                    <IpIdentityIcon :ips="row.natSrcIp && row.natSrcIp !== '-' ? [row.natSrcIp] : []" />
+                    <span>{{ row.natSrcIp }}</span>
+                  </span>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn label="dnat" min-width="110">
+                <template #default="{ row }">
+                  <span class="hit-rank-ip-cell">
+                    <IpIdentityIcon :ips="row.transformDest && row.transformDest !== '-' ? [row.transformDest] : []" />
+                    <span>{{ row.transformDest }}</span>
+                  </span>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn prop="firstTime" label="首次命中时间" width="130" sortable />
+              <ElTableColumn prop="lastTime" label="最后命中时间" width="130" sortable />
+              <ElTableColumn prop="count" label="命中次数" width="80" sortable />
+              <template #empty><div class="table-empty">暂无策略访问记录</div></template>
+            </ElTable>
+          </div>
+        </div>
+      </div>
+      <template #footer></template>
+    </ElDialog>
+
+    <!-- 下载报告弹窗：勾选下载内容，单个 xlsx 分 sheet -->
+    <ElDialog
+      v-model="reportDownloadVisible"
+      title="下载报告"
+      width="480px"
+      append-to-body
+      destroy-on-close
+    >
+      <div class="report-download-form">
+        <div class="report-download-form__row">
+          <span class="report-download-form__label">策略名称</span>
+          <span class="report-download-form__value">{{ hitAnalysisRowData?.name ?? '-' }}</span>
+        </div>
+        <div class="report-download-form__row">
+          <span class="report-download-form__label">时间范围</span>
+          <ElDatePicker
+            v-model="reportTimeRange"
+            type="datetimerange"
+            range-separator="至"
+            start-placeholder="开始时间"
+            end-placeholder="结束时间"
+            value-format="YYYY-MM-DD HH:mm:ss"
+            format="YYYY-MM-DD HH:mm:ss"
+            class="report-download-time-picker"
+          />
+        </div>
+        <div class="report-download-form__row">
+          <span class="report-download-form__label">排序字段</span>
+          <ElRadioGroup v-model="reportSortField" size="small">
+            <ElRadioButton
+              v-for="opt in HIT_SORT_FIELD_OPTIONS"
+              :key="opt.value"
+              :value="opt.value"
+            >{{ opt.label }}</ElRadioButton>
+          </ElRadioGroup>
+        </div>
+        <div class="report-download-form__row">
+          <span class="report-download-form__label">下载内容</span>
+          <ElCheckboxGroup v-model="reportDownloadKeys" class="report-download-checkboxes">
+            <ElCheckbox
+              v-for="opt in reportDownloadOptions"
+              :key="opt.key"
+              :value="opt.key"
+            >{{ opt.label }}</ElCheckbox>
+          </ElCheckboxGroup>
+        </div>
       </div>
       <template #footer>
-        <ElButton @click="hitAnalysisVisible = false">关闭</ElButton>
+        <ElButton @click="reportDownloadVisible = false">取消</ElButton>
+        <ElButton
+          type="primary"
+          :loading="reportDownloading"
+          :disabled="reportDownloadKeys.length === 0 || !reportTimeRange"
+          @click="confirmReportDownload"
+        >下载</ElButton>
       </template>
     </ElDialog>
 
     <!-- 收敛弹窗 -->
-    <ElDialog v-model="convergeVisible" title="策略收敛" width="720px" destroy-on-close>
-      <div v-if="convergeRowData" class="hit-analysis-dialog-body">
-        <p class="hit-analysis-dialog-placeholder">
-          策略收敛内容待补充<br />
-          策略：{{ convergeRowData.name }}（{{ convergeRowData.id }}）
-        </p>
+    <ElDialog v-model="hitConvergeVisible" width="min(1280px, 96vw)" fullscreen destroy-on-close class="hit-converge-dialog">
+      <template #header="{ titleId, titleClass }">
+        <div class="hit-converge-dialog__header">
+          <span :id="titleId" :class="titleClass">策略收敛</span>
+          <DialogPrototypeDoc doc-key="policy-analysis-hit-converge" business-short-name="策略收敛" />
+        </div>
+      </template>
+      <template v-if="hitConvergeRowData">
+        <!-- 顶部：收敛配置 -->
+        <div class="hit-converge-config">
+          <div class="hit-converge-config-row">
+            <ElTooltip content="采集时间范围" placement="top" :show-after="200">
+              <ElIcon class="hit-converge-config-icon"><Clock /></ElIcon>
+            </ElTooltip>
+            <ElRadioGroup v-model="convergeTimeRange" size="small">
+              <ElRadioButton value="today">今日</ElRadioButton>
+              <ElRadioButton value="7d">最近7天</ElRadioButton>
+              <ElRadioButton value="1m">最近1个月</ElRadioButton>
+              <ElRadioButton value="3m">最近3个月</ElRadioButton>
+              <ElRadioButton value="6m">最近6个月</ElRadioButton>
+              <ElRadioButton value="1y">最近1年</ElRadioButton>
+              <ElRadioButton value="custom">自定义</ElRadioButton>
+            </ElRadioGroup>
+            <ElDatePicker
+              v-if="convergeTimeRange === 'custom'"
+              v-model="convergeCustomRange"
+              type="daterange"
+              range-separator="至"
+              start-placeholder="开始"
+              end-placeholder="结束"
+              size="small"
+              style="margin-left:8px"
+            />
+          </div>
+          <div v-if="convergeAnalyzed && convergeData" class="hit-converge-suggestion">
+            {{ convergeData.convergeSuggestion }}
+          </div>
+        </div>
+
+        <!-- 下方：左右分栏 -->
+        <div class="hit-converge-layout">
+          <!-- 左侧：收敛分析（4个区块纵向排列） -->
+          <div class="hit-converge-left">
+            <!-- 策略命中信息 -->
+            <div class="hit-converge-block">
+              <div class="hit-converge-block-header">
+                <span class="hit-converge-block-title">策略收敛</span>
+                <span class="hit-converge-block-stats">
+                  <ElTag size="small" :type="getHitRateTagType(convergeData?.policyHitRate ?? hitAnalysisRowData?.hitPolicyRate)">命中率：{{ convergeData?.policyHitRate ?? hitAnalysisRowData?.hitPolicyRate ?? '-' }}%</ElTag>
+                  <ElTag size="small" :type="(convergeData?.policyHitCount ?? hitAnalysisRowData?.hitCount ?? 0) > 0 ? undefined : 'info'">命中数：{{ formatHitCount(convergeData?.policyHitCount ?? hitAnalysisRowData?.hitCount) || '-' }}</ElTag>
+                </span>
+              </div>
+              <template v-if="convergeAnalyzed && convergeData">
+                <div class="hit-converge-compare">
+                  <!-- 收敛策略名称 -->
+                  <div class="hit-converge-policy-name-row">
+                    <span class="hit-converge-policy-name-label">收敛策略名称</span>
+                    <ElInput v-model="convergePolicyName" size="small" placeholder="收敛策略名称" class="hit-converge-policy-name-input" @input="generateConvergeCommand" />
+                  </div>
+                  <!-- 源IP 逐对象对比 -->
+                  <div class="hit-converge-compare-row">
+                    <div class="hit-converge-compare-header">
+                      <span class="hit-converge-compare-label"><span class="hit-converge-dim-name">源IP</span>（命中率<span :class="getHitRateClass(convergeData.srcHitRate)">{{ convergeData.srcHitRate != null ? convergeData.srcHitRate + '%' : '—' }}</span>）</span>
+                      <template v-if="convergeData.srcHitRate === 100">
+                        <ElTag size="small" type="success" class="converge-no-need-tag">无需收敛</ElTag>
+                      </template>
+                      <span v-else-if="(convergeData.srcHitCount ?? 0) > 0" class="hit-converge-compare-actions">
+                        <label class="converge-radio-label" :class="{ 'is-checked': convergeSrcFormat === 'mask' }" @click="convergeSrcFormat = 'mask'"><span class="converge-radio-dot"></span>按掩码收敛</label>
+                        <label class="converge-radio-label" :class="{ 'is-checked': convergeSrcFormat === 'ip' }" @click="convergeSrcFormat = 'ip'"><span class="converge-radio-dot"></span>按IP收敛</label>
+                        <label class="converge-radio-label converge-radio-label--none" :class="{ 'is-checked': convergeSrcFormat === 'none' }" @click="convergeSrcFormat = 'none'"><span class="converge-radio-dot"></span>不收敛</label>
+                      </span>
+                    </div>
+                    <template v-if="convergeData.srcHitRate === 100">
+                      <!-- 100% 命中，无需收敛 → 不显示明细与汇总 -->
+                    </template>
+                    <template v-else-if="convergeSrcFormat !== 'none' && convergeSrcRows.length > 0">
+                      <!-- v4.0 六列明细表 -->
+                      <div class="converge-items-wrap converge-items-wrap--v4">
+                        <div class="converge-items-header converge-items-header--v4">
+                          <span class="converge-items-cell converge-items-cell--name">原始信息</span>
+                          <span class="converge-items-cell converge-items-cell--unhit">未命中IP</span>
+                          <span class="converge-items-cell converge-items-cell--hit">命中IP</span>
+                          <span class="converge-items-cell converge-items-cell--action">收敛类型</span>
+                          <span class="converge-items-cell converge-items-cell--objname">新增对象名称</span>
+                          <span class="converge-items-cell converge-items-cell--convval">收敛后IP</span>
+                        </div>
+                        <div v-for="row in convergeSrcRows" :key="row.originalValue + (row.isObject ? '-obj' : '-nonobj')" class="converge-items-row converge-items-row--v4" :class="'converge-items-row--' + row.hitStatus">
+                          <!-- 原始信息 -->
+                          <span class="converge-items-cell converge-items-cell--name" :title="row.originalValue">
+                            {{ row.originalValue }}
+                          </span>
+                          <!-- 未命中IP -->
+                          <span class="converge-items-cell converge-items-cell--unhit" :title="row.unhitValues.join(', ')">
+                            <span v-if="row.unhitValues.length === 0 && row.hitStatus !== 'partial'" class="converge-empty-cell">—</span>
+                            <span v-else-if="row.unhitValues.length > 0" class="converge-unhit-text">{{ row.unhitValues.join(', ') }}</span>
+                            <span v-else class="converge-empty-cell">—</span>
+                          </span>
+                          <!-- 命中IP -->
+                          <span class="converge-items-cell converge-items-cell--hit" :title="row.hitValues.join(', ')">
+                            <span v-if="row.hitStatus === 'none'" class="converge-empty-cell">—</span>
+                            <span v-else class="converge-hit-text">{{ row.hitValues.join(', ') }}</span>
+                          </span>
+                          <!-- 收敛类型 -->
+                          <span class="converge-items-cell converge-items-cell--action">
+                            <ElSelect
+                              :model-value="row.convergeAction"
+                              size="small"
+                              class="converge-action-select"
+                              :disabled="row.availableActions.length <= 1"
+                              @update:model-value="(val: ConvergeActionType) => onConvergeActionChange(row, val, 'src')"
+                            >
+                              <ElOption
+                                v-for="act in row.availableActions"
+                                :key="act"
+                                :label="getConvergeActionLabel(act, false)"
+                                :value="act"
+                              />
+                            </ElSelect>
+                          </span>
+                          <!-- 新增对象名称 -->
+                          <span class="converge-items-cell converge-items-cell--objname" :title="row.newObjectName">
+                            <span v-if="row.objectNameEditable" class="converge-editable-cell">
+                              <span class="converge-readonly-text">{{ row.newObjectName }}</span>
+                              <ElIcon class="converge-edit-icon" size="12" @click.stop="openConvergeEdit(row, 'name', 'src')"><Edit /></ElIcon>
+                            </span>
+                            <span v-else-if="row.newObjectName" class="converge-readonly-text">{{ row.newObjectName }}</span>
+                            <span v-else class="converge-empty-cell">—</span>
+                          </span>
+                          <!-- 收敛后IP -->
+                          <span class="converge-items-cell converge-items-cell--convval" :title="row.convergedValue">
+                            <span v-if="row.convergedValueEditable" class="converge-editable-cell">
+                              <span class="converge-readonly-text">{{ row.convergedValue }}</span>
+                              <ElIcon class="converge-edit-icon" size="12" @click.stop="openConvergeEdit(row, 'value', 'src')"><Edit /></ElIcon>
+                            </span>
+                            <span v-else-if="row.convergedValue" class="converge-readonly-text">{{ row.convergedValue }}</span>
+                            <span v-else class="converge-empty-cell">—</span>
+                          </span>
+                        </div>
+                      </div>
+                      <!-- 收敛汇总区（暂隐藏，后续可能需要） -->
+                      <div v-if="false" class="converge-summary">
+                        <div class="converge-summary-row">
+                          <span class="converge-summary-label">收敛新增地址对象：</span>
+                          <ElInput v-model="convergeSrcObjectName" size="small" placeholder="输入对象名称" class="converge-object-name-input" />
+                        </div>
+                        <div class="converge-summary-row">
+                          <span class="converge-summary-label">对象地址：</span>
+                          <ElInput v-model="convergeSrcNewAddr" type="textarea" :rows="2" size="small" placeholder="收敛后地址" class="converge-addr-input" />
+                        </div>
+                        <div class="converge-summary-row">
+                          <span class="converge-summary-label">收敛引用对象：</span>
+                          <ElSelect
+                            v-model="convergeSrcRefObjects"
+                            multiple
+                            filterable
+                            collapse-tags
+                            placeholder="可选"
+                            size="small"
+                            class="converge-ref-select"
+                          >
+                            <ElOption
+                              v-for="o in convergeSrcAvailableObjects"
+                              :key="o"
+                              :label="o"
+                              :value="o"
+                            />
+                          </ElSelect>
+                        </div>
+                      </div>
+                    </template>
+                    <template v-else>
+                    </template>
+                  </div>
+
+                  <!-- 目的IP 逐对象对比 -->
+                  <div class="hit-converge-compare-row">
+                    <div class="hit-converge-compare-header">
+                      <span class="hit-converge-compare-label"><span class="hit-converge-dim-name">目的IP</span>（命中率<span :class="getHitRateClass(convergeData.dstHitRate)">{{ convergeData.dstHitRate != null ? convergeData.dstHitRate + '%' : '—' }}</span>）</span>
+                      <template v-if="convergeData.dstHitRate === 100">
+                        <ElTag size="small" type="success" class="converge-no-need-tag">无需收敛</ElTag>
+                      </template>
+                      <span v-else-if="(convergeData.dstHitCount ?? 0) > 0" class="hit-converge-compare-actions">
+                        <label class="converge-radio-label" :class="{ 'is-checked': convergeDstFormat === 'mask' }" @click="convergeDstFormat = 'mask'"><span class="converge-radio-dot"></span>按掩码收敛</label>
+                        <label class="converge-radio-label" :class="{ 'is-checked': convergeDstFormat === 'ip' }" @click="convergeDstFormat = 'ip'"><span class="converge-radio-dot"></span>按IP收敛</label>
+                        <label class="converge-radio-label converge-radio-label--none" :class="{ 'is-checked': convergeDstFormat === 'none' }" @click="convergeDstFormat = 'none'"><span class="converge-radio-dot"></span>不收敛</label>
+                      </span>
+                    </div>
+                    <template v-if="convergeData.dstHitRate === 100">
+                      <!-- 100% 命中，无需收敛 → 不显示明细与汇总 -->
+                    </template>
+                    <template v-else-if="convergeDstFormat !== 'none' && convergeDstRows.length > 0">
+                      <!-- v4.0 六列明细表 -->
+                      <div class="converge-items-wrap converge-items-wrap--v4">
+                        <div class="converge-items-header converge-items-header--v4">
+                          <span class="converge-items-cell converge-items-cell--name">原始信息</span>
+                          <span class="converge-items-cell converge-items-cell--unhit">未命中IP</span>
+                          <span class="converge-items-cell converge-items-cell--hit">命中IP</span>
+                          <span class="converge-items-cell converge-items-cell--action">收敛类型</span>
+                          <span class="converge-items-cell converge-items-cell--objname">新增对象名称</span>
+                          <span class="converge-items-cell converge-items-cell--convval">收敛后IP</span>
+                        </div>
+                        <div v-for="row in convergeDstRows" :key="row.originalValue + (row.isObject ? '-obj' : '-nonobj')" class="converge-items-row converge-items-row--v4" :class="'converge-items-row--' + row.hitStatus">
+                          <span class="converge-items-cell converge-items-cell--name" :title="row.originalValue">
+                            {{ row.originalValue }}
+                          </span>
+                          <span class="converge-items-cell converge-items-cell--unhit" :title="row.unhitValues.join(', ')">
+                            <span v-if="row.unhitValues.length === 0 && row.hitStatus !== 'partial'" class="converge-empty-cell">—</span>
+                            <span v-else-if="row.unhitValues.length > 0" class="converge-unhit-text">{{ row.unhitValues.join(', ') }}</span>
+                            <span v-else class="converge-empty-cell">—</span>
+                          </span>
+                          <span class="converge-items-cell converge-items-cell--hit" :title="row.hitValues.join(', ')">
+                            <span v-if="row.hitStatus === 'none'" class="converge-empty-cell">—</span>
+                            <span v-else class="converge-hit-text">{{ row.hitValues.join(', ') }}</span>
+                          </span>
+                          <span class="converge-items-cell converge-items-cell--action">
+                            <ElSelect
+                              :model-value="row.convergeAction"
+                              size="small"
+                              class="converge-action-select"
+                              :disabled="row.availableActions.length <= 1"
+                              @update:model-value="(val: ConvergeActionType) => onConvergeActionChange(row, val, 'dst')"
+                            >
+                              <ElOption
+                                v-for="act in row.availableActions"
+                                :key="act"
+                                :label="getConvergeActionLabel(act, false)"
+                                :value="act"
+                              />
+                            </ElSelect>
+                          </span>
+                          <span class="converge-items-cell converge-items-cell--objname" :title="row.newObjectName">
+                            <span v-if="row.objectNameEditable" class="converge-editable-cell">
+                              <span class="converge-readonly-text">{{ row.newObjectName }}</span>
+                              <ElIcon class="converge-edit-icon" size="12" @click.stop="openConvergeEdit(row, 'name', 'dst')"><Edit /></ElIcon>
+                            </span>
+                            <span v-else-if="row.newObjectName" class="converge-readonly-text">{{ row.newObjectName }}</span>
+                            <span v-else class="converge-empty-cell">—</span>
+                          </span>
+                          <span class="converge-items-cell converge-items-cell--convval" :title="row.convergedValue">
+                            <span v-if="row.convergedValueEditable" class="converge-editable-cell">
+                              <span class="converge-readonly-text">{{ row.convergedValue }}</span>
+                              <ElIcon class="converge-edit-icon" size="12" @click.stop="openConvergeEdit(row, 'value', 'dst')"><Edit /></ElIcon>
+                            </span>
+                            <span v-else-if="row.convergedValue" class="converge-readonly-text">{{ row.convergedValue }}</span>
+                            <span v-else class="converge-empty-cell">—</span>
+                          </span>
+                        </div>
+                      </div>
+                      <!-- 收敛汇总区（暂隐藏，后续可能需要） -->
+                      <div v-if="false" class="converge-summary">
+                        <div class="converge-summary-row">
+                          <span class="converge-summary-label">收敛新增地址对象：</span>
+                          <ElInput v-model="convergeDstObjectName" size="small" placeholder="输入对象名称" class="converge-object-name-input" />
+                        </div>
+                        <div class="converge-summary-row">
+                          <span class="converge-summary-label">对象地址：</span>
+                          <ElInput v-model="convergeDstNewAddr" type="textarea" :rows="2" size="small" placeholder="收敛后地址" class="converge-addr-input" />
+                        </div>
+                        <div class="converge-summary-row">
+                          <span class="converge-summary-label">收敛引用对象：</span>
+                          <ElSelect
+                            v-model="convergeDstRefObjects"
+                            multiple
+                            filterable
+                            collapse-tags
+                            placeholder="可选"
+                            size="small"
+                            class="converge-ref-select"
+                          >
+                            <ElOption
+                              v-for="o in convergeDstAvailableObjects"
+                              :key="o"
+                              :label="o"
+                              :value="o"
+                            />
+                          </ElSelect>
+                        </div>
+                      </div>
+                    </template>
+                    <template v-else>
+                    </template>
+                  </div>
+
+                  <!-- 目的端口 逐对象对比 -->
+                  <div class="hit-converge-compare-row">
+                    <div class="hit-converge-compare-header">
+                      <span class="hit-converge-compare-label"><span class="hit-converge-dim-name">目的端口</span>（命中率<span :class="getHitRateClass(convergeData.dstPortHitRate)">{{ convergeData.dstPortHitRate != null ? convergeData.dstPortHitRate + '%' : '—' }}</span>）</span>
+                      <template v-if="convergeData.dstPortHitRate === 100">
+                        <ElTag size="small" type="success" class="converge-no-need-tag">无需收敛</ElTag>
+                      </template>
+                      <span v-else-if="(convergeData.dstPortHitCount ?? 0) > 0" class="hit-converge-compare-actions">
+                        <label class="converge-radio-label" :class="{ 'is-checked': convergePortChecked }" @click="convergePortChecked = true"><span class="converge-radio-dot"></span>收敛端口</label>
+                        <label class="converge-radio-label converge-radio-label--none" :class="{ 'is-checked': !convergePortChecked }" @click="convergePortChecked = false"><span class="converge-radio-dot"></span>不收敛</label>
+                      </span>
+                    </div>
+                    <template v-if="convergeData.dstPortHitRate === 100">
+                      <!-- 100% 命中，无需收敛 → 不显示明细与汇总 -->
+                    </template>
+                    <template v-else-if="convergePortChecked && convergePortRows.length > 0">
+                      <!-- v4.0 六列明细表（端口维度） -->
+                      <div class="converge-items-wrap converge-items-wrap--v4">
+                        <div class="converge-items-header converge-items-header--v4">
+                          <span class="converge-items-cell converge-items-cell--name">原始信息</span>
+                          <span class="converge-items-cell converge-items-cell--unhit">未命中端口</span>
+                          <span class="converge-items-cell converge-items-cell--hit">命中端口</span>
+                          <span class="converge-items-cell converge-items-cell--action">收敛类型</span>
+                          <span class="converge-items-cell converge-items-cell--objname">新增对象名称</span>
+                          <span class="converge-items-cell converge-items-cell--convval">收敛后端口</span>
+                        </div>
+                        <div v-for="row in convergePortRows" :key="row.originalValue + (row.isObject ? '-obj' : '-nonobj')" class="converge-items-row converge-items-row--v4" :class="'converge-items-row--' + row.hitStatus">
+                          <span class="converge-items-cell converge-items-cell--name" :title="row.originalValue">
+                            {{ row.originalValue }}
+                          </span>
+                          <span class="converge-items-cell converge-items-cell--unhit">
+                            <span v-if="row.unhitValues.length === 0 && row.hitStatus !== 'partial'" class="converge-empty-cell">—</span>
+                            <span v-else-if="row.unhitValues.length > 0" class="converge-unhit-text">{{ row.unhitValues.join(', ') }}</span>
+                            <span v-else class="converge-empty-cell">—</span>
+                          </span>
+                          <span class="converge-items-cell converge-items-cell--hit">
+                            <span v-if="row.hitStatus === 'none'" class="converge-empty-cell">—</span>
+                            <span v-else class="converge-hit-text">{{ row.hitValues.join(', ') }}</span>
+                          </span>
+                          <span class="converge-items-cell converge-items-cell--action">
+                            <ElSelect
+                              :model-value="row.convergeAction"
+                              size="small"
+                              class="converge-action-select"
+                              :disabled="row.availableActions.length <= 1"
+                              @update:model-value="(val: ConvergeActionType) => onConvergeActionChange(row, val, 'port')"
+                            >
+                              <ElOption
+                                v-for="act in row.availableActions"
+                                :key="act"
+                                :label="getConvergeActionLabel(act, true)"
+                                :value="act"
+                              />
+                            </ElSelect>
+                          </span>
+                          <span class="converge-items-cell converge-items-cell--objname" :title="row.newObjectName">
+                            <span v-if="row.objectNameEditable" class="converge-editable-cell">
+                              <span class="converge-readonly-text">{{ row.newObjectName }}</span>
+                              <ElIcon class="converge-edit-icon" size="12" @click.stop="openConvergeEdit(row, 'name', 'port')"><Edit /></ElIcon>
+                            </span>
+                            <span v-else-if="row.newObjectName" class="converge-readonly-text">{{ row.newObjectName }}</span>
+                            <span v-else class="converge-empty-cell">—</span>
+                          </span>
+                          <span class="converge-items-cell converge-items-cell--convval" :title="row.convergedValue">
+                            <span v-if="row.convergedValueEditable" class="converge-editable-cell">
+                              <span class="converge-readonly-text">{{ row.convergedValue }}</span>
+                              <ElIcon class="converge-edit-icon" size="12" @click.stop="openConvergeEdit(row, 'value', 'port')"><Edit /></ElIcon>
+                            </span>
+                            <span v-else-if="row.convergedValue" class="converge-readonly-text">{{ row.convergedValue }}</span>
+                            <span v-else class="converge-empty-cell">—</span>
+                          </span>
+                        </div>
+                      </div>
+                      <!-- 收敛汇总区（暂隐藏，后续可能需要） -->
+                      <div v-if="false" class="converge-summary">
+                        <div class="converge-summary-row">
+                          <span class="converge-summary-label">收敛新增地址对象：</span>
+                          <ElInput v-model="convergePortObjectName" size="small" placeholder="输入对象名称" class="converge-object-name-input" />
+                        </div>
+                        <div class="converge-summary-row">
+                          <span class="converge-summary-label">对象协议/端口：</span>
+                          <ElInput v-model="convergePortNewAddr" type="textarea" :rows="2" size="small" placeholder="如 TCP_443" class="converge-addr-input" />
+                        </div>
+                        <div class="converge-summary-row">
+                          <span class="converge-summary-label">收敛引用服务对象：</span>
+                          <ElSelect
+                            v-model="convergePortRefObjects"
+                            multiple
+                            filterable
+                            collapse-tags
+                            placeholder="可选"
+                            size="small"
+                            class="converge-ref-select"
+                          >
+                            <ElOption
+                              v-for="o in convergePortAvailableObjects"
+                              :key="o"
+                              :label="o"
+                              :value="o"
+                            />
+                          </ElSelect>
+                        </div>
+                      </div>
+                    </template>
+                    <template v-else>
+                    </template>
+                  </div>
+                </div>
+                <div v-if="(convergeData.policyHitRate ?? 100) > 0 && (convergeData.policyHitRate ?? 100) < 100" class="hit-converge-confirm-row">
+                  <ElButton size="small" type="primary" @click="generateConvergeCommand()">更新配置命令</ElButton>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <!-- 右侧：配置命令 -->
+          <div class="hit-converge-right">
+            <div class="hit-converge-cmd-head">
+              <span class="hit-converge-panel-title">配置命令</span>
+              <div class="hit-converge-cmd-actions">
+                <ElRadioGroup v-model="convergeMode" size="small" @change="() => { if (convergeAnalyzed) onConvergeAnalyze(); }">
+                  <ElRadioButton value="addHit">新增策略</ElRadioButton>
+                  <ElRadioButton value="delUnhit">修改策略</ElRadioButton>
+                </ElRadioGroup>
+                <ElButton size="small" :icon="CopyDocument" @click="onCopyConvergeCmd">复制</ElButton>
+                <ElButton size="small" :icon="Download" @click="onDownloadConvergeCmd">下载</ElButton>
+              </div>
+            </div>
+            <div class="hit-converge-cmd-body">
+              <ElInput
+                v-model="convergeCommand"
+                type="textarea"
+                readonly
+                :autosize="{ minRows: 18, maxRows: 28 }"
+                class="hit-converge-cmd-text"
+                placeholder="请先点击左侧「确定」生成收敛分析，再选择「收敛xxx」按钮查看对应命令"
+              />
+            </div>
+            <div class="hit-converge-cmd-footer">
+              <ElButton size="small" type="primary" @click="onTicketDispatch">工单下发</ElButton>
+              <ElButton size="small" type="primary" :loading="isDispatching" @click="onDirectDispatch">直接下发</ElButton>
+            </div>
+          </div>
+        </div>
+      </template>
+
+    </ElDialog>
+
+    <!-- 对象引用检查警示弹窗 -->
+    <ElDialog v-model="convergeWarnVisible" title="操作风险警示" width="520px" class="converge-warn-dialog" :close-on-click-modal="false">
+      <div class="converge-warn-body">
+        <ElAlert type="error" :closable="false" show-icon>
+          <template #title>
+            <div style="white-space: pre-line;">{{ convergeWarnMessage }}</div>
+          </template>
+        </ElAlert>
       </div>
       <template #footer>
-        <ElButton @click="convergeVisible = false">关闭</ElButton>
+        <div class="converge-warn-footer">
+          <ElButton type="danger" @click="onConvergeWarnContinue">继续下发</ElButton>
+          <ElButton @click="onConvergeWarnCancel">取消下发</ElButton>
+        </div>
+      </template>
+    </ElDialog>
+
+    <!-- 收敛编辑弹窗 -->
+    <ElDialog v-model="convergeEditVisible" title="编辑" width="400px" class="converge-edit-dialog" :close-on-click-modal="false" @close="cancelConvergeEdit">
+      <div class="converge-edit-body">
+        <ElInput
+          v-model="convergeEditTempValue"
+          type="textarea"
+          :rows="3"
+          size="small"
+          placeholder="输入值"
+        />
+        <div v-if="convergeEditError" class="converge-edit-error">{{ convergeEditError }}</div>
+      </div>
+      <template #footer>
+        <div class="dialog-footer">
+          <ElButton type="primary" @click="confirmConvergeEdit">确定</ElButton>
+          <ElButton @click="cancelConvergeEdit">取消</ElButton>
+        </div>
       </template>
     </ElDialog>
 
   </PageContent>
+
+  <!-- 页面说明弹窗 -->
+  <ElDialog v-model="pageDocVisible" title="页面说明" width="720px" class="page-doc-dialog">
+    <!-- 顶部导航按钮区（固定导航，不属于 Markdown 正文） -->
+    <div class="page-doc-nav">
+      <ElButton
+        size="small"
+        :type="activeDocTab === 'page-doc' ? 'primary' : 'default'"
+        @click="switchDocTab('page-doc')"
+      >页面说明</ElButton>
+      <ElButton
+        size="small"
+        :type="activeDocTab === 'prd' ? 'primary' : 'default'"
+        @click="switchDocTab('prd')"
+      >PRD 文档</ElButton>
+      <ElButton
+        size="small"
+        :type="activeDocTab === 'dev-tasks' ? 'primary' : 'default'"
+        @click="switchDocTab('dev-tasks')"
+      >研发任务清单</ElButton>
+      <ElDivider direction="vertical" />
+      <template v-for="comp in PAGE_PUBLIC_COMPONENTS" :key="comp.key">
+        <ElButton
+          size="small"
+          @click="openComponentDoc(comp.key, comp.name)"
+        >{{ comp.name }}</ElButton>
+      </template>
+    </div>
+    <div v-loading="pageDocLoading" class="page-doc-body">
+      <div v-if="activeDocTab === 'page-doc' && pageDocVersions.length > 1" class="page-doc-version-tabs">
+        <ElButton
+          v-for="(v, i) in pageDocVersions"
+          :key="v.title"
+          size="small"
+          :type="activePageDocVersion === i ? 'primary' : 'default'"
+          @click="activePageDocVersion = i"
+        >{{ v.title }}</ElButton>
+      </div>
+      <template v-if="parsedDocSections.length">
+        <div v-for="section in parsedDocSections" :key="section.heading" class="page-doc-section">
+          <h3>{{ section.heading }}</h3>
+          <pre class="page-doc-section__content">{{ section.content }}</pre>
+        </div>
+      </template>
+      <p v-else-if="!pageDocLoading" class="page-doc-empty">文档建设中……</p>
+    </div>
+    <template #footer>
+      <ElButton @click="pageDocVisible = false">关闭</ElButton>
+    </template>
+  </ElDialog>
+
+  <!-- 公共组件说明子弹窗 -->
+  <ElDialog v-model="componentDocVisible" :title="componentDocTitle" width="640px" class="page-doc-dialog">
+    <div v-loading="componentDocLoading" class="page-doc-body">
+      <template v-if="parsedComponentDocSections.length">
+        <div v-for="section in parsedComponentDocSections" :key="section.heading" class="page-doc-section">
+          <h3>{{ section.heading }}</h3>
+          <pre class="page-doc-section__content">{{ section.content }}</pre>
+        </div>
+      </template>
+      <p v-else-if="!componentDocLoading" class="page-doc-empty">文档建设中……</p>
+    </div>
+    <template #footer>
+      <ElButton @click="componentDocVisible = false">关闭</ElButton>
+    </template>
+  </ElDialog>
 </template>
 
 <style scoped>
+/* ====== 命中分析弹窗 ====== */
+.hit-analysis-dialog :deep(.el-dialog__body) {
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px 20px;
+}
+.hit-analysis-dialog-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hit-analysis-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+/* 策略信息紧凑条 */
+.hit-analysis-policy-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  padding: 8px 12px;
+  background: var(--el-fill-color-light);
+  border-radius: 6px;
+  width: 100%;
+  box-sizing: border-box;
+  flex-wrap: wrap;
+}
+.policy-bar-name {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.policy-bar-sep {
+  color: var(--el-text-color-placeholder);
+}
+.policy-bar-id {
+  color: var(--el-text-color-secondary);
+  font-family: monospace;
+}
+.policy-bar-colon {
+  color: var(--el-text-color-placeholder);
+  margin: 0 2px;
+}
+.policy-bar-arrow {
+  color: var(--el-text-color-placeholder);
+  margin: 0 2px;
+  font-weight: 600;
+}
+/* 源IP：蓝色背景+字体 */
+.policy-bar-addr--src {
+  background: #ecf5ff;
+  color: #409eff;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: monospace;
+  font-size: 12px;
+}
+/* 目的IP + 服务：绿色背景+字体 */
+.policy-bar-addr--dst,
+.policy-bar-addr--svc {
+  background: var(--el-color-success-light-9);
+  color: var(--el-color-success);
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: monospace;
+  font-size: 12px;
+}
+/* 全局工具栏 */
+.hit-analysis-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+}
+.hit-analysis-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+/* 命中分析弹窗：排序字段配置 */
+.hit-analysis-sort-config {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 12px 0 0;
+}
+.hit-analysis-sort-config__label {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+.hit-analysis-trend {
+  width: 100%;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  padding: 12px;
+  box-sizing: border-box;
+}
+.hit-analysis-section-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+  margin-bottom: 8px;
+}
+.hit-analysis-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.trend-time-tabs {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--el-border-color);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.trend-time-tab {
+  padding: 4px 14px;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+  cursor: pointer;
+  border-right: 1px solid var(--el-border-color);
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+.trend-time-tab:last-child {
+  border-right: none;
+}
+.trend-time-tab:hover {
+  background: var(--el-fill-color-light);
+}
+.trend-time-tab.is-active {
+  background: var(--el-color-primary);
+  color: #fff;
+}
+.trend-time-range-clickable {
+  font-size: 12px;
+  color: var(--el-color-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border: 1px dashed var(--el-color-primary-light-5);
+  border-radius: 4px;
+  transition: background 0.15s;
+}
+.trend-time-range-clickable:hover {
+  background: var(--el-color-primary-light-9);
+}
+/* 时间选择弹窗 */
+.trend-time-picker-popup {
+  display: flex;
+  gap: 0;
+}
+.picker-popup-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  min-width: 120px;
+  border-right: 1px solid var(--el-border-color-lighter);
+}
+.picker-quick-item {
+  padding: 5px 12px;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+.picker-quick-item:hover {
+  background: var(--el-fill-color-light);
+}
+.picker-quick-item.is-active {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+.picker-popup-right {
+  flex: 1;
+  padding: 8px 12px;
+  min-width: 0;
+}
+.picker-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.picker-custom-row .el-input {
+  width: 110px;
+}
+.picker-time-sep {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+}
+.picker-arrow {
+  font-size: 14px;
+  color: var(--el-text-color-placeholder);
+}
+.picker-popup-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--el-border-color-lighter);
+  margin-top: 8px;
+}
+
+/* 图表容器 */
+.hit-analysis-chart {
+  width: 100%;
+  height: 100%;
+}
+.trend-chart {
+  height: 200px;
+}
+.pie-chart {
+  height: 240px;
+}
+/* 策略命中信息 */
+.hit-analysis-section {
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  padding: 12px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.hit-analysis-section-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.hit-analysis-section-title-row .hit-analysis-section-title {
+  margin-bottom: 0;
+}
+.hit-analysis-section-title-row .hit-stats {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.hit-analysis-access-table {
+  margin-top: 4px;
+}
+.hit-analysis-access-table :deep(.el-table) {
+  font-size: 12px;
+}
+/* 命中排行行（2列网格） */
+.hit-analysis-rank-row {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+.hit-analysis-rank-block {
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  padding: 12px;
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.hit-analysis-rank-block .hit-analysis-rank-body {
+  flex: 1;
+  min-height: 0;
+}
+.hit-analysis-rank-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.hit-analysis-rank-header .hit-analysis-section-title {
+  margin-bottom: 0;
+  flex-shrink: 0;
+}
+.hit-analysis-rank-stats {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.hit-analysis-rank-stats .el-tag {
+  font-size: 11px;
+}
+.hit-analysis-rank-toggle :deep(.el-radio-button__inner) {
+  font-size: 11px;
+  padding: 3px 8px;
+}
+.hit-analysis-rank-body {
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+  min-width: 0;
+}
+.hit-analysis-raw-inline {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 360px;
+  min-width: 0;
+  flex-shrink: 1;
+  margin-left: auto;
+}
+.hit-raw-lines {
+  white-space: pre;
+  line-height: 1.7;
+  font-size: 12px;
+}
+.hit-analysis-trend-tip {
+  color: var(--el-text-color-secondary);
+  cursor: help;
+  font-size: 14px;
+}
+.collection-overview-actions {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  margin-left: 4px;
+  flex-shrink: 0;
+}
+.collection-action-btn {
+  color: var(--el-color-primary);
+  padding: 4px;
+}
+.collection-action-btn:hover {
+  color: var(--el-color-primary-light-3);
+}
+.collection-action-btn--danger {
+  color: var(--el-color-danger);
+}
+.collection-action-btn--danger:hover {
+  color: var(--el-color-danger-light-3);
+}
+.converge-edit-error {
+  color: var(--el-color-danger);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 6px;
+}
+.chart-collapse-btn {
+  flex-shrink: 0;
+  align-self: center;
+  padding: 4px 2px;
+  color: var(--el-text-color-secondary);
+}
+.hit-analysis-rank-table-wrap.is-full {
+  flex: 1;
+  min-width: 0;
+}
+.hit-analysis-rank-chart-toggle {
+  flex: 0 0 28px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.hit-analysis-rank-chart-wrap {
+  flex: 0 0 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.hit-analysis-rank-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-shrink: 0;
+  margin-bottom: 4px;
+}
+.hit-analysis-rank-chart-wrap .hit-analysis-rank-toggle {
+  align-self: flex-start;
+  margin-bottom: 4px;
+}
+.hit-analysis-rank-table-wrap {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
 .security-policy-page {
   display: flex;
   flex-direction: column;
@@ -5041,6 +8525,96 @@ doSearch({ skipEmptyCheck: true });
   gap: 4px;
   min-height: 0;
   overflow: hidden;
+}
+/* 流量采集配置统计概览 */
+.collection-overview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  background: var(--el-fill-color-blank);
+  font-size: 12px;
+}
+.collection-overview-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.collection-stat-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--el-text-color-regular);
+}
+.collection-stat-item--clickable {
+  cursor: pointer;
+}
+.collection-stat-item--clickable:hover .collection-stat-value {
+  text-decoration: underline;
+}
+.collection-stat-label {
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+}
+.collection-stat-label--green {
+  color: var(--el-color-primary);
+}
+.collection-stat-value {
+  color: var(--el-text-color-primary);
+  font-weight: 500;
+}
+.collection-overview-device-name {
+  font-size: 11px;
+  color: var(--el-text-color-placeholder);
+  white-space: nowrap;
+  margin-left: auto;
+}
+.stat-num--ok {
+  color: var(--el-color-success);
+  font-weight: 600;
+}
+.stat-num--warn {
+  color: var(--el-color-danger);
+  font-weight: 600;
+}
+.stat-value--unconfig {
+  color: var(--el-color-danger);
+  font-weight: 600;
+}
+.stat-sep {
+  color: var(--el-text-color-placeholder);
+}
+.collection-goto {
+  color: var(--el-color-primary);
+  cursor: pointer;
+  margin-left: 4px;
+  white-space: nowrap;
+}
+.collection-goto:hover {
+  text-decoration: underline;
+}
+.collection-stat-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--el-border-color);
+}
+.collection-overview-entries {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.collection-entry {
+  color: var(--el-color-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.collection-entry:hover {
+  text-decoration: underline;
 }
 .search-bar {
   padding: 12px;
@@ -5072,7 +8646,7 @@ doSearch({ skipEmptyCheck: true });
   padding-bottom: 0;
   padding-right: 10px;
   margin-right: 2px;
-  border-right: 1px solid #e2e8f0;
+  border-right: 1px solid var(--el-border-color);
 }
 .more-search-link__icon {
   transform: rotate(90deg);
@@ -5313,9 +8887,9 @@ mark.search-hit {
 .search-row.search-row--engine .search-input--engine :deep(.el-input__wrapper),
 .search-row.search-row--engine .search-input--engine.search-input--advanced {
   border-radius: 8px;
-  box-shadow: 0 0 0 1px #e2e8f0 inset;
+  box-shadow: 0 0 0 1px var(--el-border-color) inset;
   border: none;
-  background-color: #fff;
+  background-color: var(--el-bg-color);
 }
 .search-row.search-row--engine .search-input--engine :deep(.el-input__wrapper) {
   padding-left: 4px;
@@ -5338,7 +8912,7 @@ mark.search-hit {
   align-items: center;
   min-height: var(--search-engine-h);
   width: 100%;
-  background: #fff;
+  background: var(--el-bg-color);
   box-sizing: border-box;
   transition: box-shadow 0.2s;
 }
@@ -5368,10 +8942,10 @@ mark.search-hit {
   padding: 1px 4px 1px 4px;
   min-height: var(--search-engine-h);
   width: 100%;
-  background: #fff;
+  background: var(--el-bg-color);
   box-sizing: border-box;
   border-radius: 8px;
-  box-shadow: 0 0 0 1px #e2e8f0 inset;
+  box-shadow: 0 0 0 1px var(--el-border-color) inset;
   transition: box-shadow 0.2s;
 }
 .search-row.search-row--engine .search-input--engine.search-input--segmented:focus-within {
@@ -5380,6 +8954,48 @@ mark.search-hit {
 .search-input--segmented > .search-mode-tabs-wrap--in-input {
   flex-shrink: 0;
   align-self: center;
+}
+.normal-text-search {
+  flex: 1;
+  min-width: 0;
+}
+.normal-text-search :deep(.el-input__wrapper) {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent;
+  padding: 4px 8px;
+}
+.normal-text-search :deep(.el-input__inner) {
+  border: none;
+  background: transparent;
+}
+/* ElAutocomplete 内层 el-input 外壳透明化（锚定带 data-v 的分段外壳，避免双框） */
+.search-input--segmented :deep(.normal-text-search .el-input__wrapper) {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+.suggest-field-chip {
+  flex-shrink: 0;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 4px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 4px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-size: 12px;
+  line-height: 18px;
+  user-select: none;
+}
+.suggest-field-chip__close {
+  cursor: pointer;
+  font-size: 12px;
+}
+.suggest-field-chip__close:hover {
+  color: var(--el-color-primary-dark-2);
 }
 .segmented-search-body {
   flex: 1;
@@ -5405,7 +9021,7 @@ mark.search-hit {
   outline: none;
   padding: 0 10px;
   font-size: 13px;
-  background: #fff;
+  background: var(--el-bg-color);
   color: var(--el-text-color-primary);
 }
 .segmented-search__input--keyword {
@@ -5442,6 +9058,77 @@ mark.search-hit {
   align-items: center;
   gap: 12px;
   padding: 6px 4px 2px;
+}
+.any-mode-toggle-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: 4px;
+  padding-right: 8px;
+  border-right: 1px solid var(--el-border-color-light, #e4e7ed);
+}
+.any-mode-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 26px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.2s;
+}
+.any-mode-icon:hover {
+  background: var(--el-fill-color, #e8eaed);
+}
+.any-mode-icon.is-active {
+  background: var(--el-color-primary-light-9, #ecf5ff);
+}
+.any-mode-icon.is-disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.any-mode-icon.is-disabled:hover {
+  background: var(--el-fill-color-lighter, #f5f7fa);
+  border-color: var(--el-border-color-light, #e4e7ed);
+}
+.any-icon-text {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--el-text-color-secondary);
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+.any-mode-icon.is-active .any-icon-text {
+  color: var(--el-color-primary);
+}
+.any-icon-strikethrough {
+  position: relative;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--el-text-color-secondary);
+  letter-spacing: 0.5px;
+}
+.any-icon-strikethrough::after {
+  content: '';
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  top: 50%;
+  height: 1.5px;
+  background: var(--el-text-color-secondary);
+  transform: translateY(-50%);
+  border-radius: 1px;
+}
+.any-mode-icon.is-active .any-icon-strikethrough {
+  color: var(--el-color-primary);
+}
+.any-mode-icon.is-active .any-icon-strikethrough::after {
+  background: var(--el-color-primary);
 }
 .match-mode-icons {
   display: inline-flex;
@@ -5977,6 +9664,54 @@ mark.search-hit {
 .tag-tip:hover {
   color: var(--el-color-primary);
 }
+.stat-tab.has-selection {
+  color: var(--el-color-primary);
+  font-weight: 500;
+}
+.stat-tab-selected {
+  color: var(--el-color-primary);
+  font-weight: 500;
+}
+.stat-tab-close-icon {
+  font-size: 11px;
+  margin-left: 3px;
+  cursor: pointer;
+  color: var(--el-color-primary);
+  vertical-align: middle;
+}
+.stat-tab-close-icon:hover {
+  color: var(--el-color-danger);
+}
+.filter-popover-popper {
+  padding: 12px !important;
+}
+.filter-popover-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.filter-popover-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.filter-popover-inline-tip {
+  font-size: 14px;
+  cursor: help;
+  color: var(--el-color-info);
+}
+.filter-popover-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+.filter-query-btn {
+  flex-shrink: 0;
+  margin-left: auto;
+}
 .business-row {
   display: inline-flex;
   align-items: center;
@@ -6000,6 +9735,19 @@ mark.search-hit {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.hit-settings-field--row {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+.hit-settings-field--row .hit-settings-label {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.hit-settings-field--row .el-input {
+  flex: 1;
+  min-width: 0;
 }
 .hit-settings-label {
   font-size: 13px;
@@ -6047,23 +9795,23 @@ mark.search-hit {
   transition: width 0.15s ease;
 }
 .hit-slider-segment--low {
-  background: var(--el-color-danger, #f56c6c);
+  background: var(--el-color-danger, #FA3F3F);
 }
 .hit-slider-segment--mid {
-  background: var(--el-color-warning, #e6a23c);
+  background: var(--el-color-warning, #FF8B37);
 }
 .hit-slider-segment--high {
-  background: var(--el-color-success, #67c23a);
+  background: var(--el-color-success, #4DC274);
 }
-.hit-slider-wrap .el-slider {
+.hit-slider-wrap :deep(.el-slider) {
   position: relative;
   z-index: 1;
 }
-.hit-slider-wrap .el-slider__runway {
+.hit-slider-wrap :deep(.el-slider__runway) {
   background: transparent !important;
   margin: 0;
 }
-.hit-slider-wrap .el-slider__bar {
+.hit-slider-wrap :deep(.el-slider__bar) {
   background: transparent !important;
 }
 .hit-slider-labels {
@@ -6074,11 +9822,11 @@ mark.search-hit {
   color: var(--el-text-color-secondary);
 }
 .hit-slider-label--low {
-  color: var(--el-color-danger, #f56c6c);
+  color: var(--el-color-danger, #FA3F3F);
   font-weight: 500;
 }
 .hit-slider-label--mid {
-  color: var(--el-color-warning, #e6a23c);
+  color: var(--el-color-warning, #FF8B37);
   font-weight: 500;
 }
 .biz-more {
@@ -6148,22 +9896,85 @@ mark.search-hit {
   color: var(--el-color-primary);
   background: var(--el-fill-color-light);
 }
-.status-priority-cell {
-  display: inline-flex;
+/* 运行状态列 */
+.run-status-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-end;
+  text-align: right;
+}
+.run-status-line {
+  display: flex;
   align-items: center;
-  gap: 6px;
   font-size: 12px;
 }
-.status-priority-cell .priority-val {
+.run-status-priority {
   color: var(--el-text-color-secondary);
 }
+.run-status-log {
+  gap: 4px;
+  color: var(--el-text-color-secondary);
+}
+.run-status-log-icon--on {
+  font-size: 14px;
+  color: var(--el-color-success);
+}
+.run-status-log-icon--off {
+  font-size: 14px;
+  color: var(--el-color-danger);
+}
+.run-status-log-text {
+  color: var(--el-text-color-secondary);
+}
+
+/* 启用日志列 */
+.enable-log-cell {
+  display: flex;
+  align-items: center;
+}
+.enable-log-text {
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: break-all;
+  line-height: 1.4;
+  max-height: 2.8em;
+}
+.enable-log-text--empty {
+  color: var(--el-text-color-placeholder);
+}
+
 :deep(.el-table .col-no-wrap .cell),
 :deep(.el-table th.el-table__cell) {
   white-space: nowrap;
 }
+/* 规范 3.2：表头高 40px、内容文字 13px */
+:deep(.el-table th.el-table__cell) {
+  height: 40px;
+}
+:deep(.el-table td.el-table__cell) {
+  font-size: 13px;
+}
+/* 规范 3.7：标签高 20px */
+:deep(.el-tag) {
+  height: 20px;
+  line-height: 20px;
+}
+/* 表格单元格紧凑高度 */
+:deep(.el-table__cell) {
+  padding-top: 4px !important;
+  padding-bottom: 4px !important;
+}
+:deep(.el-table__cell .cell) {
+  line-height: 1.3;
+}
 .hit-analysis-table :deep(.el-table__cell) {
-  padding-left: 10px !important;
-  padding-right: 10px !important;
+  padding: 4px 10px !important;
 }
 :deep(.el-table .el-table__header-wrapper th) {
   white-space: nowrap;
@@ -6196,6 +10007,9 @@ mark.search-hit {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  padding: 6px 8px;
+  background: var(--el-fill-color-light);
+  border-radius: 4px;
 }
 .column-setting-batch-icon {
   display: inline-flex;
@@ -6213,9 +10027,9 @@ mark.search-hit {
   transition: color 0.2s, background 0.2s, border-color 0.2s;
 }
 .column-setting-batch-icon:hover {
-  color: var(--el-color-primary);
-  background: var(--el-fill-color-light);
-  border-color: var(--el-color-primary-light-5);
+  color: #fff;
+  background: var(--el-color-primary);
+  border-color: var(--el-color-primary);
 }
 .column-fix-seg {
   display: inline-flex;
@@ -6292,12 +10106,10 @@ mark.search-hit {
 .column-setting-subrow .col-name { flex: 1; min-width: 80px; }
 .column-setting-subrow .col-vis { width: 80px; flex-shrink: 0; }
 .column-setting-subrow .col-fix { width: 132px; flex-shrink: 0; }
-.column-setting-footer {
+.column-setting-dialog-footer {
   display: flex;
-  justify-content: center;
-  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
-  padding-top: 4px;
 }
 .table-area {
   flex: 1;
@@ -6394,12 +10206,34 @@ mark.search-hit {
   font-size: 12px;
 }
 .hit-info-line--policy {
-  font-weight: 500;
-  color: var(--el-text-color-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.hit-analysis-inline-btn {
+  margin-left: 2px;
+  font-size: 14px;
 }
 .hit-info-line--sub {
   color: var(--el-text-color-secondary);
   margin-top: 2px;
+}
+.hit-info-line--time {
+  color: var(--el-text-color-secondary);
+  margin-top: 2px;
+}
+/* 命中率阈值区间颜色（与命中设置滑块阈值一致） */
+.hit-rate--danger {
+  color: #F56C6C;
+  font-weight: 600;
+}
+.hit-rate--warning {
+  color: #E6A23C;
+  font-weight: 600;
+}
+.hit-rate--success {
+  color: #67C23A;
+  font-weight: 600;
 }
 .hit-info-empty {
   color: var(--el-text-color-placeholder);
@@ -6437,6 +10271,40 @@ mark.search-hit {
   user-select: none;
 }
 
+/* 评分标签四档配色（参考中心组件 UI 规范功能色，背景/边框按主色生成） */
+.policy-score-tag--veryBad {
+  --score-tag-color: #bc0004;
+  --score-tag-bg: rgba(188, 0, 4, 0.1);
+  --score-tag-border: rgba(188, 0, 4, 0.28);
+}
+.policy-score-tag--bad {
+  --score-tag-color: #fa3f3f;
+  --score-tag-bg: rgba(250, 63, 63, 0.1);
+  --score-tag-border: rgba(250, 63, 63, 0.28);
+}
+.policy-score-tag--normal {
+  --score-tag-color: #ff8b37;
+  --score-tag-bg: rgba(255, 139, 55, 0.12);
+  --score-tag-border: rgba(255, 139, 55, 0.3);
+}
+.policy-score-tag--excellent {
+  --score-tag-color: #4dc274;
+  --score-tag-bg: rgba(77, 194, 116, 0.12);
+  --score-tag-border: rgba(77, 194, 116, 0.3);
+}
+.policy-score-tag--veryBad,
+.policy-score-tag--bad,
+.policy-score-tag--normal,
+.policy-score-tag--excellent {
+  --el-tag-bg-color: var(--score-tag-bg);
+  --el-tag-border-color: var(--score-tag-border);
+  --el-tag-text-color: var(--score-tag-color);
+  --el-tag-hover-color: var(--score-tag-bg);
+  background-color: var(--score-tag-bg);
+  border-color: var(--score-tag-border);
+  color: var(--score-tag-color);
+}
+
 .policy-score-tag__content {
   display: inline-flex;
   align-items: center;
@@ -6449,12 +10317,200 @@ mark.search-hit {
   margin-left: 4px;
 }
 
+/* 动作/时间列 */
+.action-time-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.action-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.action-icon--on {
+  font-size: 14px;
+  color: var(--el-color-success);
+}
+.action-icon--off {
+  font-size: 14px;
+  color: var(--el-color-danger);
+}
+.action-text {
+  font-size: 12px;
+}
+.time-object-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.time-object-icon {
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+.time-object-text {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.app-domain-inline {
+  color: var(--el-text-color-placeholder);
+}
+.app-domain-empty {
+  color: var(--el-text-color-placeholder);
+}
+
+.app-domain-inline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.app-domain-inline-icon {
+  flex-shrink: 0;
+  font-size: 13px;
+}
+.app-domain-inline-icon--app {
+  color: var(--el-text-color-secondary);
+}
+.app-domain-inline-icon--domain {
+  color: var(--el-text-color-secondary);
+}
+
 .policy-info-cell {
   max-height: none;
+  font-size: 12px;
+}
+.policy-info-cell .cell-line {
+  line-height: 1.3;
+}
+
+.cell-three-line {
+  display: flex;
+  flex-direction: column;
+}
+
+.policy-device-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.policy-device-icon {
+  font-size: 13px;
+  flex-shrink: 0;
+  color: var(--el-text-color-secondary);
+}
+
+.policy-group-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.policy-group-icon {
+  font-size: 13px;
+  flex-shrink: 0;
+  color: var(--el-text-color-secondary);
+}
+.policy-group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .policy-address-cell {
   max-height: none;
+}
+
+/* 区域图标 */
+.zone-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.zone-icon {
+  font-size: 14px;
+  flex-shrink: 0;
+  color: var(--el-text-color-secondary);
+}
+
+/* IP 地址图标 */
+/* IP 地址图标 */
+.addr-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.addr-ip-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.addr-ip-icon {
+  font-size: 14px;
+  flex-shrink: 0;
+  color: var(--el-text-color-secondary);
+}
+
+.addr-ip-empty {
+  color: var(--el-text-color-placeholder);
+}
+
+/* 全局资产 IP 匹配：NAT 文本绿色下划线可点击 */
+.nat-cell-text--clickable {
+  color: var(--el-color-primary);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.nat-cell-text--clickable:hover {
+  color: var(--el-color-primary-dark-2);
+}
+
+/* 策略信息列 详情入口 */
+.policy-id-name-line {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.policy-id-name-line:hover {
+  color: var(--el-color-primary);
+}
+.policy-id-name-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.policy-detail-inline-icon {
+  flex-shrink: 0;
+  font-size: 14px;
+  color: var(--el-color-primary);
+}
+
+/* 源/目的单元格分类 tooltip */
+.addr-tooltip-content {
+  width: 400px;
+  font-size: 12px;
+  line-height: 1.8;
+  word-break: break-all;
+  overflow-wrap: break-word;
+}
+.addr-tooltip-content hr {
+  margin: 6px 0;
+  border: none;
+  border-top: 1px dashed var(--el-border-color);
+}
+.addr-tooltip-content b {
+  color: var(--el-text-color-primary);
 }
 
 .policy-score-line :deep(.el-tag) {
@@ -6637,6 +10693,14 @@ mark.search-hit {
   flex-direction: column;
   min-height: 0;
 }
+.optimize-dialog__main.optimize-dialog__main--converge {
+  grid-template-columns: 1fr;
+}
+.optimize-form--converge {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
 .optimize-panel {
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 8px;
@@ -6686,6 +10750,10 @@ mark.search-hit {
   flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 8px;
+}
+.optimize-type-tag {
+  cursor: pointer;
+  user-select: none;
 }
 .optimize-suggestion {
   font-size: 12px;
@@ -6794,6 +10862,28 @@ mark.search-hit {
 .optimize-command-divider {
   margin: 12px 0 8px;
 }
+/* 导出命中信息弹窗 */
+.export-hit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.export-hit-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.export-hit-label {
+  font-size: 13px;
+  color: var(--el-text-color-primary);
+  white-space: nowrap;
+  min-width: 80px;
+  text-align: right;
+}
+.export-hit-label.required::before {
+  content: '* ';
+  color: var(--el-color-danger);
+}
 .optimize-command-empty {
   min-height: 340px;
   border: 1px dashed var(--el-border-color);
@@ -6880,7 +10970,7 @@ mark.search-hit {
 .archive-edit-icon {
   flex-shrink: 0;
   cursor: pointer;
-  color: var(--el-text-color-secondary);
+  color: var(--el-color-primary);
   z-index: 2;
   display: inline-flex;
   align-items: center;
@@ -6888,7 +10978,7 @@ mark.search-hit {
   height: 20px;
 }
 .archive-edit-icon:hover {
-  color: var(--el-color-primary);
+  opacity: 0.7;
 }
 .archive-column-cell .cell {
   overflow: visible;
@@ -6913,6 +11003,15 @@ mark.search-hit {
   align-items: center;
   gap: 4px;
   line-height: 32px;
+}
+.archive-edit-tag-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+}
+.archive-edit-tag-wrap .el-popover__reference {
+  flex: 1;
 }
 .archive-edit-row .el-input {
   flex: 1;
@@ -7039,13 +11138,6 @@ mark.search-hit {
 .column-setting-row .col-vis { width: 70px; flex-shrink: 0; }
 .column-setting-list-header .col-fix,
 .column-setting-row .col-fix { width: 140px; flex-shrink: 0; }
-/* 状态/优先级列：单行紧凑展示 */
-.status-priority-cell {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
 /* 命中分析弹窗 */
 .hit-analysis-dialog-body {
   min-height: 200px;
@@ -7312,6 +11404,848 @@ mark.search-hit {
 }
 .config-download-form__row > :not(.config-download-form__label) {
   flex: 1;
+}
+
+/* 命中分析弹窗内 IP 列（IP 画像 icon + 文本） */
+.hit-rank-ip-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 下载报告弹窗（勾选下载内容） */
+.report-download-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 0;
+}
+.report-download-form__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.report-download-form__label {
+  flex-shrink: 0;
+  width: 100px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  text-align: right;
+  line-height: 32px;
+}
+.report-download-form__row > :not(.report-download-form__label) {
+  flex: 1;
+}
+.report-download-form__value {
+  font-size: 13px;
+  color: var(--el-text-color-primary);
+  line-height: 32px;
+  word-break: break-all;
+}
+.report-download-time-picker {
+  width: 100%;
+}
+.report-download-time-picker .el-range-separator {
+  flex-shrink: 0;
+}
+.report-download-checkboxes {
+  display: flex;
+  flex-direction: column;
+}
+.report-download-checkboxes .el-checkbox {
+  height: 32px;
+  margin-right: 0;
+}
+
+/* 命中分析页面设备树过滤icon下拉 */
+.device-filter-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--el-text-color-secondary);
+  transition: background-color 0.2s, color 0.2s;
+  flex-shrink: 0;
+}
+.device-filter-trigger:hover {
+  background-color: var(--el-fill-color-light);
+  color: var(--el-color-primary);
+}
+.filter-option-checked {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.filter-option-checked .el-icon {
+  color: var(--el-color-primary);
+}
+.filter-option-text {
+  margin-left: 4px;
+}
+.filter-option-text--checked {
+  font-weight: 500;
+}
+
+/* ====== 收敛弹窗 ====== */
+.hit-converge-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+.hit-converge-dialog :deep(.el-dialog__body) {
+  max-height: calc(100vh - 140px);
+  overflow: hidden;
+  padding: 12px 16px;
+}
+.hit-converge-config {
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  padding: 8px 14px;
+  margin-bottom: 12px;
+  background: var(--el-fill-color-lighter);
+}
+.hit-converge-config-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.hit-converge-config-label {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+}
+.hit-converge-config-icon {
+  color: var(--el-text-color-secondary);
+  cursor: help;
+  flex-shrink: 0;
+  font-size: 15px;
+}
+.hit-converge-layout {
+  display: flex;
+  gap: 16px;
+  min-height: 420px;
+  max-height: calc(100vh - 320px);
+  align-items: stretch;
+}
+.hit-converge-left {
+  flex: 2;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.hit-converge-right {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.hit-converge-left {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+.hit-converge-block {
+  flex: 1;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+}
+.hit-converge-block.is-active {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+.hit-converge-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.hit-converge-block-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.hit-converge-block-stats {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.hit-converge-result {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+  min-width: 0;
+  overflow: hidden;
+}
+.hit-converge-result-label {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.hit-converge-result-code {
+  background: var(--el-fill-color);
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 12px;
+  color: var(--el-color-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+  display: inline-block;
+  flex-shrink: 1;
+  min-width: 0;
+  cursor: default;
+}
+.hit-converge-result-btn {
+  flex-shrink: 0;
+  margin-left: auto;
+  margin-top: 6px;
+}
+/* 收敛行头部：标签左、操作按钮右 */
+.hit-converge-compare-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 12px;
+}
+/* 收敛勾选操作按钮行 */
+.hit-converge-compare-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.converge-radio-label,
+.converge-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  padding: 2px 6px;
+  border-radius: 4px;
+  transition: color 0.15s, background 0.15s;
+}
+.converge-radio-label:hover,
+.converge-check-label:hover {
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+.converge-no-need-tag {
+  margin-left: 8px;
+  flex-shrink: 0;
+}
+.hit-converge-compare-actions.is-disabled {
+  pointer-events: none;
+  opacity: 0.45;
+}
+.converge-radio-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid var(--el-border-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: border-color 0.15s, background 0.15s;
+}
+.converge-radio-label.is-checked .converge-radio-dot {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary);
+}
+.converge-radio-label.is-checked .converge-radio-dot::after {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #fff;
+}
+.converge-radio-label.is-checked {
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+.converge-radio-label--none.is-checked {
+  color: var(--el-text-color-placeholder);
+  font-weight: 400;
+}
+.converge-radio-label--none.is-checked .converge-radio-dot {
+  border-color: var(--el-text-color-placeholder);
+  background: var(--el-text-color-placeholder);
+}
+.converge-check-box {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1.5px solid var(--el-border-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: border-color 0.15s, background 0.15s;
+}
+.converge-check-label.is-checked .converge-check-box {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary);
+}
+.converge-check-label.is-checked .converge-check-box::after {
+  content: '';
+  width: 3px;
+  height: 6px;
+  border: solid #fff;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  margin-top: -1px;
+}
+.converge-check-label.is-checked {
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+/* 确定收敛行 — 固定在底部，不受内容滚动影响 */
+.hit-converge-confirm-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px dashed var(--el-border-color-light);
+  position: sticky;
+  bottom: 0;
+  background: var(--el-fill-color-blank, #fff);
+  z-index: 2;
+}
+.hit-converge-confirm-summary {
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+}
+
+/* 旧样式保留兼容 */
+.hit-converge-result-btns {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  margin-left: auto;
+}
+/* 收敛前后对比 */
+.hit-converge-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+  font-size: 12px;
+}
+.hit-converge-policy-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--el-border-color-light);
+}
+.hit-converge-policy-name-label {
+  flex-shrink: 0;
+  color: var(--el-text-color-regular);
+}
+.hit-converge-policy-name-input {
+  width: 260px;
+}
+.hit-converge-compare-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--el-border-color-light);
+}
+.hit-converge-compare-row:last-child {
+  border-bottom: none;
+}
+.hit-converge-compare-arrow {
+  align-self: center;
+  color: var(--el-color-primary);
+  flex-shrink: 0;
+  font-size: 14px;
+}
+.hit-converge-compare-label {
+  font-weight: 600;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.hit-converge-dim-name {
+  color: #000;
+  font-weight: 700;
+}
+.hit-converge-compare-before,
+.hit-converge-compare-after {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 11px;
+  display: block;
+}
+.hit-converge-compare-before {
+  background: var(--el-color-info-light-9);
+  color: var(--el-color-info);
+}
+.hit-converge-compare-after {
+  background: var(--el-color-success-light-9);
+  color: var(--el-color-success);
+}
+.hit-converge-compare-after--none {
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-placeholder);
+  font-style: italic;
+}
+/* 收敛建议结论 */
+.hit-converge-suggestion {
+  margin-top: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--el-color-warning-dark-2);
+  background: var(--el-color-warning-light-9);
+  border-radius: 4px;
+  line-height: 1.5;
+}
+
+/* ===== 逐对象对比明细表 ===== */
+.converge-items-wrap {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 4px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+.converge-items-header {
+  display: flex;
+  background: var(--el-fill-color-light);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--el-text-color-secondary);
+  border-bottom: 1px solid var(--el-border-color-light);
+  padding: 4px 8px;
+}
+.converge-items-row {
+  display: flex;
+  font-size: 11px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding: 4px 8px;
+  align-items: center;
+  min-height: 30px;
+}
+.converge-items-row:last-child {
+  border-bottom: none;
+}
+.converge-items-cell {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+.converge-items-cell--name {
+  flex: 1.5;
+  font-family: monospace;
+  font-size: 11px;
+}
+.converge-items-cell--status {
+  flex: 0 0 72px;
+  text-align: center;
+}
+.converge-items-cell--status .el-tag {
+  font-size: 10px;
+  padding: 0 4px;
+  height: 20px;
+  line-height: 18px;
+}
+.converge-items-cell--after {
+  flex: 1.5;
+  display: flex;
+  align-items: center;
+}
+
+/* ===== v4.0 六列明细表样式 ===== */
+.converge-items-wrap--v4 {
+  /* 六列表格宽度更大 */
+}
+.converge-items-header--v4 {
+  /* 六列 header */
+}
+.converge-items-row--v4 {
+  min-height: 36px;
+  gap: 2px;
+}
+/* 新增列宽度分配 */
+.converge-items-cell--unhit {
+  flex: 1.2;
+  display: flex;
+  align-items: center;
+  font-family: monospace;
+  font-size: 11px;
+  color: var(--el-text-color-regular);
+}
+.converge-items-cell--hit {
+  flex: 1.2;
+  display: flex;
+  align-items: center;
+  font-family: monospace;
+  font-size: 11px;
+  color: var(--el-color-success);
+}
+.converge-items-cell--action {
+  flex: 0 0 140px;
+  display: flex;
+  align-items: center;
+}
+.converge-items-cell--objname {
+  flex: 1.2;
+  display: flex;
+  align-items: center;
+  min-width: 80px;
+}
+.converge-items-cell--convval {
+  flex: 1.2;
+  display: flex;
+  align-items: center;
+  min-width: 80px;
+}
+/* 内联输入框 */
+.converge-inline-input {
+  width: 100%;
+}
+.converge-inline-input :deep(.el-input__wrapper) {
+  padding: 0 4px;
+  box-shadow: none;
+  background: transparent;
+}
+.converge-inline-input :deep(.el-input__inner) {
+  font-size: 11px;
+  font-family: monospace;
+  height: 24px;
+  line-height: 24px;
+}
+/* 只读文本 */
+.converge-readonly-text {
+  font-family: monospace;
+  font-size: 11px;
+  color: var(--el-text-color-regular);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 空单元格 */
+.converge-empty-cell {
+  color: var(--el-text-color-placeholder);
+  font-size: 11px;
+}
+/* 未命中文本 */
+.converge-unhit-text {
+  color: var(--el-text-color-regular);
+  font-family: monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+/* 命中文本 */
+.converge-hit-text {
+  color: var(--el-color-success);
+  font-family: monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+/* 收敛类型下拉 */
+.converge-action-select {
+  width: 100%;
+}
+.converge-action-select :deep(.el-select__wrapper) {
+  padding: 0 4px;
+  min-height: 24px;
+  box-shadow: none !important;
+}
+.converge-action-select :deep(.el-select__placeholder) {
+  font-size: 11px;
+}
+.converge-action-select :deep(.el-select__selected-item) {
+  font-size: 11px;
+}
+/* 可编辑单元格 */
+.converge-editable-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+.converge-edit-icon {
+  cursor: pointer;
+  color: var(--el-color-primary);
+  flex-shrink: 0;
+  opacity: 0.6;
+  transition: opacity 0.15s;
+}
+.converge-edit-icon:hover {
+  opacity: 1;
+}
+.converge-edit-body {
+  padding: 8px 0;
+}
+/* 警示弹窗 */
+.converge-warn-body {
+  padding: 8px 0;
+}
+.converge-warn-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.converge-item-input {
+  width: 100%;
+  min-width: 80px;
+}
+.converge-item-input :deep(.el-input__wrapper) {
+  padding: 0 6px;
+}
+.converge-item-input :deep(.el-input__inner) {
+  font-size: 11px;
+  font-family: monospace;
+}
+.converge-no-hit {
+  color: var(--el-text-color-placeholder);
+  font-style: italic;
+  font-size: 11px;
+}
+.converge-full-hit {
+  font-family: monospace;
+  font-size: 11px;
+  color: var(--el-color-success);
+}
+/* 引用对象多选 */
+.converge-ref-select {
+  flex: 1;
+  min-width: 0;
+}
+.converge-ref-select :deep(.el-select__wrapper) {
+  min-height: 24px;
+  font-size: 12px;
+  padding: 0 4px;
+}
+.converge-ref-select :deep(.el-tag) {
+  font-size: 11px;
+  line-height: 18px;
+  height: 18px;
+  margin: 1px;
+}
+/* 汇总区 */
+.converge-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: var(--el-fill-color-lighter);
+  border-radius: 4px;
+  font-size: 12px;
+}
+.converge-summary-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.converge-summary-label {
+  color: var(--el-text-color-secondary);
+  white-space: normal;
+  word-break: break-word;
+  flex-shrink: 0;
+  width: 5em;
+  min-width: 5em;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.converge-summary-value {
+  font-family: monospace;
+  font-size: 11px;
+  color: var(--el-color-primary);
+  word-break: break-all;
+}
+.converge-object-name-input {
+  flex: 1;
+  min-width: 0;
+}
+.converge-object-name-input :deep(.el-input__wrapper) {
+  padding: 0 6px;
+}
+.converge-object-name-input :deep(.el-input__inner) {
+  font-size: 12px;
+}
+
+/* 收敛地址输入 */
+.converge-addr-input {
+  flex: 1;
+  min-width: 0;
+}
+.converge-addr-input :deep(.el-input__wrapper) {
+  padding: 0 6px;
+}
+.converge-addr-input :deep(.el-input__inner) {
+  font-size: 12px;
+  font-family: monospace;
+}
+.converge-addr-input :deep(.el-textarea__inner) {
+  font-size: 12px;
+  font-family: monospace;
+  padding: 4px 6px;
+  min-height: 32px;
+}
+
+/* 命令区收敛配置行 */
+.hit-converge-mini-table {
+  font-size: 11px;
+}
+.hit-converge-mini-table :deep(.el-table) {
+  font-size: 11px;
+}
+.hit-converge-mini-table :deep(.el-table th) {
+  font-size: 11px;
+  padding: 4px 0;
+}
+.hit-converge-mini-table :deep(.el-table td) {
+  font-size: 11px;
+  padding: 3px 0;
+}
+.hit-converge-right {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.hit-converge-cmd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--el-border-color-light);
+  background: var(--el-fill-color-lighter);
+}
+.hit-converge-panel-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.hit-converge-cmd-actions {
+  display: flex;
+  gap: 6px;
+}
+.hit-converge-cmd-body {
+  flex: 1;
+  padding: 8px;
+  min-height: 0;
+}
+.hit-converge-cmd-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--el-border-color-light);
+}
+.hit-converge-cmd-text :deep(textarea) {
+  font-family: 'SF Mono', 'Monaco', 'Menlo', 'Consolas', monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  border-radius: 4px;
+}
+.hit-converge-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+/* ====== 页面说明弹窗 ====== */
+.page-doc-dialog :deep(.el-dialog__body) {
+  max-height: calc(100vh - 160px);
+  overflow-y: auto;
+  padding: 16px 20px;
+}
+.page-doc-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.page-doc-body {
+  min-height: 60px;
+}
+.page-doc-version-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.page-doc-section {
+  margin-bottom: 16px;
+}
+.page-doc-section h3 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+  margin: 0 0 6px 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.page-doc-section__content {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-regular);
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--el-fill-color-lighter);
+  padding: 8px 10px;
+  border-radius: 4px;
+  margin: 0;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.page-doc-empty {
+  text-align: center;
+  color: var(--el-text-color-placeholder);
+  padding: 40px 0;
+  font-size: 14px;
 }
 </style>
 <style>

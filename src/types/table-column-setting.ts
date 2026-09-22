@@ -3,6 +3,10 @@ export interface ColumnFieldDef {
   key: string;
   label: string;
   visible: boolean;
+  /** 是否为可排序字段（数值或时间类型），为 true 时自动收入排序字段列表 */
+  sortable?: boolean;
+  /** 字段值类型，影响排序比较逻辑 */
+  fieldType?: 'number' | 'time' | 'text';
 }
 
 export interface ColumnDef {

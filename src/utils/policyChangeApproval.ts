@@ -1,5 +1,6 @@
 export type ApprovalStatus = '待审批' | '同意' | '拒绝' | '已超时';
 export type IssuanceMode = 'immediate' | 'scheduled';
+export type TimeoutAction = 'resubmit' | 'approverSpecify';
 
 export interface ApprovalRecord {
   id: string;
@@ -30,6 +31,10 @@ export interface ApprovalRecord {
   verifyHint?: string;
   errorInfo?: string;
   createdAt?: string;
+  /** 超时处理方式：resubmit=退回发起人重新提交, approverSpecify=审批人指定下发时间 */
+  timeoutAction?: TimeoutAction;
+  /** 提交时的配置快照（用于审批中编辑后更新） */
+  configSnapshot?: string;
 }
 
 export interface ApprovalSubmitDeviceRow {
@@ -56,6 +61,8 @@ export interface ApprovalSubmitOptions {
   issuanceMode: IssuanceMode;
   scheduledIssueAt?: string;
   approvalDeadlineAt: string;
+  /** 超时处理方式 */
+  timeoutAction: TimeoutAction;
 }
 
 export interface ApprovalProcessOptions {
@@ -357,6 +364,8 @@ export function submitApprovalRecords(policyId: string, rows: ApprovalSubmitDevi
       approvalDeadlineAt: options.approvalDeadlineAt,
       timeoutAt: '',
       rescheduledFromTimeout: false,
+      timeoutAction: options.timeoutAction,
+      configSnapshot: JSON.stringify(row),
       remark: row.remark ?? '',
       verifyHint: row.verifyHint ?? '',
       errorInfo: row.errorInfo ?? '',
@@ -376,6 +385,12 @@ export function processApprovalRecord(id: string, result: '同意' | '拒绝', r
   if (idx < 0) return null;
   const target = current[idx];
   if (!target) return null;
+
+  // 超时处理方式为 resubmit 时，不允许审批人操作已超时记录
+  if (target.approvalStatus === '已超时' && target.timeoutAction === 'resubmit') {
+    return null;
+  }
+
   const now = nowText();
   const isApproved = result === '同意';
   const nextIssuanceMode = isApproved ? (options?.issuanceMode || target.issuanceMode || 'immediate') : (target.issuanceMode || 'immediate');
@@ -399,6 +414,63 @@ export function processApprovalRecord(id: string, result: '同意' | '拒绝', r
     rescheduledFromTimeout: target.approvalStatus === '已超时' && isApproved
       ? nextIssuanceMode === 'scheduled'
       : (target.rescheduledFromTimeout || false),
+  };
+  saveApprovalRecords(current);
+  return current[idx];
+}
+
+/**
+ * 审批中/已超时场景下，发起人更新配置快照
+ */
+export function updateApprovalRecordConfig(id: string, config: ApprovalSubmitDeviceRow) {
+  const current = listApprovalRecords();
+  const idx = current.findIndex((item) => item.id === id);
+  if (idx < 0) return null;
+  const target = current[idx]!;
+  // 仅待审批和已超时可更新配置
+  if (target.approvalStatus !== '待审批' && target.approvalStatus !== '已超时') return null;
+  current[idx] = {
+    ...target,
+    firewall: config.firewall,
+    policyName: config.policyName,
+    src: config.src,
+    dst: config.dst,
+    service: config.service,
+    action: config.action,
+    validUntil: config.validUntil,
+    analysisResult: config.analysisResult === 'none' ? '无需开通' : '需要开通',
+    openMethod: config.openMethod,
+    abnormal: config.abnormal,
+    configSnapshot: JSON.stringify(config),
+    remark: config.remark ?? '',
+    verifyHint: config.verifyHint ?? '',
+    errorInfo: config.errorInfo ?? '',
+  };
+  saveApprovalRecords(current);
+  return current[idx];
+}
+
+/**
+ * 超时后发起人重新提交（timeoutAction=resubmit 时使用）
+ */
+export function resubmitApprovalRecord(id: string, expectedTime: string) {
+  const current = listApprovalRecords();
+  const idx = current.findIndex((item) => item.id === id);
+  if (idx < 0) return null;
+  const target = current[idx]!;
+  if (target.approvalStatus !== '已超时') return null;
+  if (target.timeoutAction !== 'resubmit') return null;
+  const submitTime = nowText();
+  current[idx] = {
+    ...target,
+    approvalStatus: '待审批',
+    approvalRemark: '',
+    approvalSubmitTime: submitTime,
+    approvalTime: '',
+    approvalDeadlineAt: expectedTime,
+    scheduledIssueAt: expectedTime,
+    timeoutAt: '',
+    rescheduledFromTimeout: true,
   };
   saveApprovalRecords(current);
   return current[idx];
@@ -453,7 +525,17 @@ export function runDueScheduledIssuance(now = Date.now()) {
 export function deleteApprovalRecord(id: string) {
   const current = listApprovalRecords();
   const target = current.find((item) => item.id === id);
-  if (!target || target.approvalStatus === '待审批' || target.approvalStatus === '已超时') return false;
+  // 待审批/已超时（resubmit）状态允许删除，以便重新提交
+  if (!target) return false;
+  // 已超时且 timeoutAction=approverSpecify 时不允许删除（等待审批人处理）
+  if (target.approvalStatus === '已超时' && target.timeoutAction === 'approverSpecify') return false;
+  // 已审批状态（同意/拒绝）允许删除
+  if (target.approvalStatus === '同意' || target.approvalStatus === '拒绝') {
+    const next = current.filter((item) => item.id !== id);
+    saveApprovalRecords(next);
+    return true;
+  }
+  // 待审批 和 已超时(resubmit) 允许删除
   const next = current.filter((item) => item.id !== id);
   saveApprovalRecords(next);
   return true;

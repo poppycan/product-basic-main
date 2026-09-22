@@ -9,6 +9,7 @@ const props = withDefaults(
   defineProps<{
     groups?: DeviceGroup[];
     title?: string;
+    visibleTypes?: import('@/types/security-policy').DeviceType[];
   }>(),
   {}
 );
@@ -21,6 +22,7 @@ const selectedIds = defineModel<string[]>('selectedIds', { default: () => [] });
     v-model:selected-ids="selectedIds"
     :groups="props.groups"
     :title="props.title"
+    :visible-types="props.visibleTypes"
     v-bind="$attrs"
   />
 </template>

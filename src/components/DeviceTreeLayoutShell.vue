@@ -140,6 +140,7 @@ watch(
   position: relative;
   flex: 0 0 auto;
   width: var(--device-tree-shell-effective-width);
+  min-width: 0;
   min-height: 0;
   transition: width var(--device-tree-shell-motion) ease;
   z-index: 2;
@@ -149,6 +150,7 @@ watch(
   width: var(--device-tree-shell-effective-width);
   height: 100%;
   min-height: 0;
+  overflow: hidden;
   transition: transform var(--device-tree-shell-motion) ease;
   will-change: transform;
 }

@@ -22,6 +22,10 @@ export type NatDnatConvert = 'specifiedIp' | 'none';
 
 export type NatPosition = 'top' | 'bottom' | 'before' | 'after';
 
+export type NatDeployApproval = 'required' | 'none';
+
+export type NatTimeoutAction = 'resubmit' | 'approverSpecify';
+
 export interface NatDeviceOption {
   id: string;
   name: string;
@@ -72,6 +76,10 @@ export interface NatOpenListRow {
   /** BNAT：虚拟/真实 IP（列表展示） */
   virtualIp?: string;
   realIp?: string;
+  /** 审批相关字段 */
+  deployApproval?: NatDeployApproval;
+  expectedTime?: string;
+  timeoutAction?: NatTimeoutAction;
 }
 
 /** 添加/编辑表单草稿 */

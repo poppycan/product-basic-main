@@ -943,13 +943,15 @@ function onFooterClose() {
               </template>
               <ElButton size="small" :icon="CopyDocument" @click="onCopyCommand">复制</ElButton>
               <ElButton size="small" :icon="Download" @click="onDownloadCommand">下载</ElButton>
-              <ElButton
-                v-if="formEditable"
-                size="small"
-                circle
-                :title="'翻译（占位）'"
-                :icon="ChatLineRound"
-                @click="translatePlaceholder"
+              <ElTooltip content="翻译（占位）" placement="bottom">
+                <ElButton
+                  v-if="formEditable"
+                  size="small"
+                  circle
+                  :icon="ChatLineRound"
+                  @click="translatePlaceholder"
+                />
+              </ElTooltip>
               />
             </div>
           </div>

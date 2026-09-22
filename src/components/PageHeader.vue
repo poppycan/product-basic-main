@@ -7,7 +7,7 @@
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
           <span class="ph-back-text">返回</span>
         </button>
-        <div class="ph-simple-breadcrumb">
+        <div v-if="!hideBreadcrumb" class="ph-simple-breadcrumb">
           <slot name="breadcrumb">
             <nav class="ph-bc-default" aria-label="breadcrumb">
               <a class="ph-bc-link" @click.prevent="emit('home')">首页</a>
@@ -96,6 +96,7 @@ const props = defineProps({
   showEmptyIcon: { type: Boolean, default: false },
   size: { type: String, default: 'medium' },
   variant: { type: String, default: 'default' },
+  hideBreadcrumb: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['back', 'home']);
@@ -110,12 +111,16 @@ const isSimple = computed(() => props.variant === 'simple');
   --ph-border: var(--color-border, rgba(148, 163, 184, 0.28));
   --ph-surface: var(--color-surface, #ffffff);
   --ph-primary: var(--primary-color, #00ab79);
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   border: 1px solid var(--ph-border);
   border-radius: 8px;
   background: var(--ph-surface);
   color: var(--ph-text);
   overflow: hidden;
   margin-bottom: 10px;
+  flex-shrink: 0;
 }
 
 .ph-row {
@@ -133,7 +138,7 @@ const isSimple = computed(() => props.variant === 'simple');
 .ph-row-simple {
   gap: 12px;
   padding: 0 16px;
-  min-height: 44px;
+  height: 52px;
 }
 
 .ph-simple-left {

@@ -9,6 +9,8 @@ const props = withDefaults(
   defineProps<{
     groups?: DeviceGroup[];
     title?: string;
+    visibleTypes?: import('@/types/security-policy').DeviceType[];
+    ungroupedDevices?: import('@/types/security-policy').FirewallDevice[];
   }>(),
   { title: '设备' },
 );
@@ -27,7 +29,13 @@ const selectedIds = defineModel<string[]>('selectedIds', { default: () => [] });
     v-model:selected-ids="selectedIds"
     :groups="props.groups"
     :title="props.title"
+    :visible-types="props.visibleTypes"
+    :ungrouped-devices="props.ungroupedDevices"
     @add-device="emit('add-device')"
     @update:groups="emit('update:groups', $event)"
-  />
+  >
+    <template v-for="(_, slotName) in $slots" #[slotName]="slotProps">
+      <slot :name="slotName" v-bind="slotProps" />
+    </template>
+  </DeviceTreePanel>
 </template>

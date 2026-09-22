@@ -16,8 +16,8 @@ import {
   markTimedOutApprovalRecords,
   processApprovalRecord,
   runDueScheduledIssuance,
-  type IssuanceMode,
   type ApprovalRecord,
+  type IssuanceMode,
 } from '@/utils/policyChangeApproval';
 
 type StatFilter = 'all' | 'pending' | 'done' | 'approved' | 'rejected' | 'timeout';
@@ -288,6 +288,11 @@ function resolveBatchRows(scope: BatchScope) {
 }
 
 function openProcess(row: ApprovalRecord) {
+  // 已超时 + 重新提交模式 → 不允许审批人操作
+  if (row.approvalStatus === '已超时' && row.timeoutAction === 'resubmit') {
+    ElMessage.warning('该记录已超时并设置为重新提交模式，请等待发起人重新提交');
+    return;
+  }
   processTargets.value = [row];
   processResult.value = '同意';
   processRemark.value = row.approvalRemark || '';
@@ -306,7 +311,17 @@ function openBatchProcess(scope: BatchScope) {
     ElMessage.warning('当前范围内暂无可审批数据');
     return;
   }
-  processTargets.value = targets;
+  // 过滤掉已超时+重新提交模式的记录
+  const blockedResubmit = targets.filter((row) => row.approvalStatus === '已超时' && row.timeoutAction === 'resubmit');
+  if (blockedResubmit.length > 0) {
+    ElMessage.warning(`已过滤 ${blockedResubmit.length} 条已超时且设置为重新提交模式的记录，这些记录需由发起人重新提交`);
+  }
+  const validTargets = targets.filter((row) => !(row.approvalStatus === '已超时' && row.timeoutAction === 'resubmit'));
+  if (!validTargets.length) {
+    ElMessage.warning('当前选择中无可审批的有效记录');
+    return;
+  }
+  processTargets.value = validTargets;
   processResult.value = '同意';
   processRemark.value = '';
   timeoutResolveMode.value = 'immediate';
@@ -315,7 +330,7 @@ function openBatchProcess(scope: BatchScope) {
 }
 
 const processCommandText = computed(() => buildProcessCommand(processTargets.value));
-
+const processHasTimeoutItems = computed(() => processTargets.value.some((row) => row.approvalStatus === '已超时'));
 function issuanceModeLabel(mode?: IssuanceMode) {
   if (mode === 'scheduled') return '定时下发';
   return '立即下发';
@@ -327,6 +342,7 @@ function buildProcessCommand(targets: ApprovalRecord[]) {
   }
 
   const blocks = targets.map((row, index) => {
+    const timeoutActionLabel = row.timeoutAction === 'resubmit' ? '退回发起人重新提交' : '审批人指定下发时间';
     const lines = [
       `## 条目 ${index + 1}`,
       `记录ID: ${row.id}`,
@@ -341,6 +357,7 @@ function buildProcessCommand(targets: ApprovalRecord[]) {
       `原下发方式: ${issuanceModeLabel(row.issuanceMode)}`,
       `原定时下发时间: ${row.scheduledIssueAt || '-'}`,
       `审批超时节点: ${row.approvalDeadlineAt || '-'}`,
+      `超时处理方式: ${row.timeoutAction ? timeoutActionLabel : '-'}`,
       `执行状态: ${displayExecStatusTag(row)}`,
       '',
       'configure terminal',
@@ -416,6 +433,13 @@ function confirmProcess() {
     return;
   }
 
+  // 再次检查是否包含 resubmit 超时记录（防止状态在操作期间变化）
+  const blockedResubmit = latestTargets.filter((row) => row.approvalStatus === '已超时' && row.timeoutAction === 'resubmit');
+  if (blockedResubmit.length > 0) {
+    ElMessage.warning('部分记录已变更为重新提交模式，请刷新后重试');
+    return;
+  }
+
   const hasTimedOutOnSubmit = latestTargets.some((row) => row.approvalStatus === '已超时');
 
   if (processRemark.value.length > 128) {
@@ -457,13 +481,17 @@ function confirmProcess() {
 }
 
 function removeRow(row: ApprovalRecord) {
-  const ok = deleteApprovalRecord(row.id);
-  if (!ok) {
-    ElMessage.warning('待审批/已超时数据不支持删除');
-    return;
-  }
-  refresh();
-  ElMessage.success('删除成功');
+  ElMessageBox.confirm('删除后不可恢复。确认删除该记录？', '确认删除', { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' })
+    .then(() => {
+      const ok = deleteApprovalRecord(row.id);
+      if (!ok) {
+        ElMessage.warning('该记录不支持删除（已超时且设置为审批人指定下发时间时不可删除）');
+        return;
+      }
+      refresh();
+      ElMessage.success('删除成功');
+    })
+    .catch(() => {});
 }
 
 async function onBatchDelete(scope: BatchScope) {
@@ -495,6 +523,8 @@ async function onBatchDelete(scope: BatchScope) {
     ElMessage.warning('当前选择中无可删除的已审批条目');
     return;
   }
+
+  await ElMessageBox.confirm(`确认删除选中的 ${deletableRows.length} 条已审批数据？`, '确认删除', { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' });
 
   deletableRows.forEach((row) => {
     deleteApprovalRecord(row.id);
@@ -560,7 +590,7 @@ onUnmounted(() => {
                 type="success"
                 @click="onStatFilterChange('all')"
               >
-                全部 {{ statCounts.all }}
+                全部({{ statCounts.all }})
               </ElTag>
               <ElTag
                 class="approval-page__stat-tag"
@@ -568,7 +598,7 @@ onUnmounted(() => {
                 type="warning"
                 @click="onStatFilterChange('pending')"
               >
-                待审 {{ statCounts.pending }}
+                待审({{ statCounts.pending }})
               </ElTag>
               <ElTag
                 class="approval-page__stat-tag"
@@ -576,7 +606,7 @@ onUnmounted(() => {
                 type="info"
                 @click="onStatFilterChange('done')"
               >
-                已审批 {{ statCounts.done }}
+                已审批({{ statCounts.done }})
               </ElTag>
               <ElTag
                 class="approval-page__stat-tag"
@@ -584,7 +614,7 @@ onUnmounted(() => {
                 type="success"
                 @click="onStatFilterChange('approved')"
               >
-                审批同意 {{ statCounts.approved }}
+                审批同意({{ statCounts.approved }})
               </ElTag>
               <ElTag
                 class="approval-page__stat-tag"
@@ -592,7 +622,7 @@ onUnmounted(() => {
                 type="danger"
                 @click="onStatFilterChange('rejected')"
               >
-                审批拒绝 {{ statCounts.rejected }}
+                审批拒绝({{ statCounts.rejected }})
               </ElTag>
               <ElTag
                 class="approval-page__stat-tag"
@@ -600,7 +630,7 @@ onUnmounted(() => {
                 type="warning"
                 @click="onStatFilterChange('timeout')"
               >
-                已超时 {{ statCounts.timeout }}
+                已超时({{ statCounts.timeout }})
               </ElTag>
             </div>
           </div>
@@ -650,7 +680,7 @@ onUnmounted(() => {
               </div>
             </div>
           </ElPopover>
-          <ElButton type="primary" class="approval-page__btn-primary" @click="applyQuery">查询</ElButton>
+          <ElButton class="approval-page__btn-primary" @click="applyQuery">查询</ElButton>
           <ElButton class="approval-page__btn-reset" @click="clearQuery">重置</ElButton>
         </div>
 
@@ -740,12 +770,18 @@ onUnmounted(() => {
           <ElTableColumn label="操作" width="140" fixed="right">
             <template #default="{ row }">
               <template v-if="!row.__empty">
-              <ElButton type="primary" link size="small" @click="openProcess(row)">去审批</ElButton>
+              <ElButton
+                type="primary"
+                link
+                size="small"
+                :disabled="row.approvalStatus === '已超时' && row.timeoutAction === 'resubmit'"
+                @click="openProcess(row)"
+              >去审批</ElButton>
               <ElButton
                 type="danger"
                 link
                 size="small"
-                :disabled="row.approvalStatus === '待审批' || row.approvalStatus === '已超时'"
+                :disabled="row.approvalStatus === '已超时' && row.timeoutAction === 'approverSpecify'"
                 @click="removeRow(row)"
               >
                 删除
@@ -797,18 +833,18 @@ onUnmounted(() => {
                   <ElRadio label="拒绝">拒绝</ElRadio>
                 </ElRadioGroup>
               </ElFormItem>
-              <ElFormItem v-if="processResult === '同意'" label="超时同意动作" required>
+              <ElFormItem v-if="processResult === '同意' && processHasTimeoutItems" label="超时同意动作" required>
                 <div class="approval-page__timeout-action-wrap">
                   <ElRadioGroup v-model="timeoutResolveMode">
                     <ElRadio label="immediate">立即下发</ElRadio>
                     <ElRadio label="scheduled">重新选择时间后下发</ElRadio>
                   </ElRadioGroup>
                   <div class="approval-page__timeout-action-tip">
-                    仅对保存时已超时的记录生效，未超时记录仍按原下发方式与时间执行。
+                    仅对已超时的记录生效，未超时记录仍按原下发方式（期望下发时间）执行。
                   </div>
                 </div>
               </ElFormItem>
-              <ElFormItem v-if="processResult === '同意' && timeoutResolveMode === 'scheduled'" label="重新下发时间" required>
+              <ElFormItem v-if="processResult === '同意' && processHasTimeoutItems && timeoutResolveMode === 'scheduled'" label="重新下发时间" required>
                 <ElDatePicker
                   v-model="timeoutResolveScheduleTime"
                   type="datetime"

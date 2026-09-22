@@ -3,8 +3,6 @@
  */
 import type { DeviceGroup, FirewallDevice } from '@/types/security-policy';
 
-export const DEFAULT_GROUP_ID = 'group-default';
-
 export function cloneGroups(groups: DeviceGroup[]): DeviceGroup[] {
   return JSON.parse(JSON.stringify(groups)) as DeviceGroup[];
 }
@@ -44,21 +42,7 @@ export function updateGroup(
   return groups.map((g) => (g.id === groupId ? { ...g, name, remark } : g));
 }
 
-/** 删除自定义组：组内设备并入默认组 */
-export function deleteGroupAndMergeToDefault(
-  groups: DeviceGroup[],
-  groupId: string,
-): DeviceGroup[] {
-  const def = groups.find((g) => g.id === DEFAULT_GROUP_ID);
-  if (!def) return groups;
-  const victim = groups.find((g) => g.id === groupId);
-  if (!victim || victim.isDefault) return groups;
-  const next = groups
-    .filter((g) => g.id !== groupId)
-    .map((g) =>
-      g.id === DEFAULT_GROUP_ID
-        ? { ...g, children: [...g.children, ...victim.children] }
-        : g,
-    );
-  return next;
+/** 删除自定义组：组内设备直接解散（不再归入任何组），由调用方将设备移入无组列表 */
+export function deleteGroup(groups: DeviceGroup[], groupId: string): DeviceGroup[] {
+  return groups.filter((g) => g.id !== groupId);
 }

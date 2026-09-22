@@ -152,7 +152,7 @@ function handleDeleteGroup() {
   const groupId = contextGroupId.value;
   closeContextMenu();
   void ElMessageBox.confirm(
-    '删除后，该组设备将归入默认组，且不可恢复，确定删除吗？',
+    '删除后，该组设备将不再属于任何组，且不可恢复，确定删除吗？',
     '删除设备组',
     {
       confirmButtonText: '确定删除',

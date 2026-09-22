@@ -5,16 +5,6 @@ import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import ElementPlus from 'unplugin-element-plus/vite'
 import path from 'node:path'
 
-function resolveElementPlusChunk(id: string) {
-  const marker = 'node_modules/element-plus/es/components/'
-  const startIndex = id.indexOf(marker)
-  if (startIndex === -1) return 'element-plus'
-
-  const componentPath = id.slice(startIndex + marker.length)
-  const componentName = componentPath.split('/')[0]
-  return componentName ? `el-${componentName}` : 'element-plus'
-}
-
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
@@ -37,8 +27,9 @@ export default defineConfig({
             return 'xlsx'
           }
 
+          // 将 element-plus 整体作为单个 chunk，避免细粒度组件分割导致跨 chunk 依赖加载顺序问题
           if (id.includes('node_modules/element-plus') || id.includes('node_modules/@element-plus')) {
-            return resolveElementPlusChunk(id)
+            return 'element-plus'
           }
 
           if (

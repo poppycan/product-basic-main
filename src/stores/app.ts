@@ -199,6 +199,40 @@ function loadSettings(): PersistedSettings {
   }
 }
 
+/**
+ * 设计稿「按钮/下拉框」画板实测：三套预设配色下的按钮状态色。
+ * 设计稿有定义 → 以设计稿为准；自定义主色（custom）没有设计稿 → 保留 EP 默认自动生成逻辑。
+ */
+const PRIMARY_BUTTON_STATES: Record<
+  string,
+  { hover: string; active: string; disabled: string; select: string; textDisabled: string }
+> = {
+  // 清新绿
+  '#00AB79': {
+    hover: '#0CB685',
+    active: '#018962',
+    disabled: '#89D5BF',
+    select: '#00AB7A',
+    textDisabled: '#2B2742',
+  },
+  // 星空紫
+  '#6954F0': {
+    hover: '#6954F0',
+    active: '#5643CA',
+    disabled: '#C6BDFE',
+    select: '#6C54FF',
+    textDisabled: '#B7B5BF',
+  },
+  // 深海蓝
+  '#325CD8': {
+    hover: '#4C71E0',
+    active: '#234BBF',
+    disabled: '#325CD8',
+    select: '#335BD8',
+    textDisabled: '#444A5D',
+  },
+};
+
 function applyTheme(mode: ThemeMode, primaryHex: string) {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -206,12 +240,56 @@ function applyTheme(mode: ThemeMode, primaryHex: string) {
   root.style.setProperty('--primary-color', primaryHex);
   root.style.setProperty('--primary-color-rgb', hexToRgb(primaryHex));
   root.style.setProperty('--el-color-primary', primaryHex);
-  root.style.setProperty('--el-color-primary-dark-2', shadeColor(primaryHex, 0.2));
-  root.style.setProperty('--el-color-primary-light-3', tintColor(primaryHex, 0.3));
-  root.style.setProperty('--el-color-primary-light-5', tintColor(primaryHex, 0.5));
-  root.style.setProperty('--el-color-primary-light-7', tintColor(primaryHex, 0.7));
-  root.style.setProperty('--el-color-primary-light-8', tintColor(primaryHex, 0.8));
-  root.style.setProperty('--el-color-primary-light-9', tintColor(primaryHex, 0.9));
+
+  // 浅底阶混入基准：浅色主题混白、深色主题混入设计稿蓝色档页面背景(中性色14 #1F283A)
+  const mixBase = mode === 'dark' ? '#1f283a' : '#ffffff';
+
+  const states = PRIMARY_BUTTON_STATES[primaryHex.toUpperCase()];
+  if (states) {
+    // 设计稿有定义：按钮 hover/active/disabled、下拉选中色、文字按钮禁用色以设计稿为准
+    root.style.setProperty('--el-color-primary-dark-2', states.active);
+    root.style.setProperty('--el-color-primary-light-3', states.hover);
+    root.style.setProperty('--button-primary-disabled-bg', states.disabled);
+    root.style.setProperty('--select-option-selected-color', states.select);
+    root.style.setProperty('--el-button-disabled-text-color', states.textDisabled);
+  } else {
+    // 设计稿没有（自定义主色）：取 Element Plus 默认自动生成逻辑
+    root.style.setProperty('--el-color-primary-dark-2', shadeColor(primaryHex, 0.2));
+    root.style.setProperty('--el-color-primary-light-3', tintColor(primaryHex, 0.3));
+    root.style.removeProperty('--button-primary-disabled-bg');
+    root.style.removeProperty('--select-option-selected-color');
+    root.style.removeProperty('--el-button-disabled-text-color');
+  }
+  root.style.setProperty('--el-color-primary-light-5', mixColor(primaryHex, mixBase, 0.5));
+  root.style.setProperty('--el-color-primary-light-7', mixColor(primaryHex, mixBase, 0.7));
+  root.style.setProperty('--el-color-primary-light-8', mixColor(primaryHex, mixBase, 0.8));
+  root.style.setProperty('--el-color-primary-light-9', mixColor(primaryHex, mixBase, 0.9));
+  applySemanticColors(root, mode === 'dark');
+}
+
+/**
+ * 按「中心组件UI规范.md」1.1 功能色 4~8 覆盖 EP 语义色。
+ * success #4DC274 / warning #FF8B37 / danger+error #FA3F3F(三套配色共用)。
+ * 浅底阶按主题模式映射：浅色混白、深色混入设计稿蓝色档页面背景(中性色14 #1F283A)。
+ */
+function applySemanticColors(root: HTMLElement, isDark: boolean) {
+  const mixBase = isDark ? '#1f283a' : '#ffffff';
+  const palette = {
+    success: '#4DC274',
+    warning: '#FF8B37',
+    danger: '#FA3F3F',
+    error: '#FA3F3F',
+  };
+  for (const [key, hex] of Object.entries(palette)) {
+    root.style.setProperty(`--el-color-${key}`, hex);
+    root.style.setProperty(`--el-color-${key}-rgb`, hexToRgb(hex));
+    root.style.setProperty(`--el-color-${key}-dark-2`, shadeColor(hex, 0.2));
+    root.style.setProperty(`--el-color-${key}-light-3`, mixColor(hex, mixBase, 0.3));
+    root.style.setProperty(`--el-color-${key}-light-5`, mixColor(hex, mixBase, 0.5));
+    root.style.setProperty(`--el-color-${key}-light-7`, mixColor(hex, mixBase, 0.7));
+    root.style.setProperty(`--el-color-${key}-light-8`, mixColor(hex, mixBase, 0.8));
+    root.style.setProperty(`--el-color-${key}-light-9`, mixColor(hex, mixBase, 0.9));
+  }
 }
 
 function applyLanguage(lang: LanguageCode) {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue';
 import {
   ArrowDown,
   ArrowUp,
@@ -12,27 +13,117 @@ import {
   Top,
   View,
 } from '@element-plus/icons-vue';
-import { ElButton, ElCheckbox, ElIcon, ElInput, ElOption, ElPopover, ElSelect, ElSwitch, ElTooltip } from 'element-plus';
+import { ElButton, ElCheckbox, ElDialog, ElIcon, ElInput, ElOption, ElSelect, ElSwitch, ElTooltip } from 'element-plus';
 import type { TableColumnSettingsApi } from '@/composables/useTableColumnSettings';
+import type { ColumnDef } from '@/types/table-column-setting';
+import { deepCloneCols } from '@/types/table-column-setting';
 
-defineProps<{
+const props = defineProps<{
   api: TableColumnSettingsApi;
 }>();
+
+/* ── 草稿态：弹窗内修改不立即同步表格，保存后才生效 ── */
+const draftDefs = ref<ColumnDef[]>([]);
+
+watch(() => props.api.columnSettingVisible, (visible) => {
+  if (visible) {
+    draftDefs.value = deepCloneCols(props.api.columnDefs);
+  }
+});
+
+const draftFilteredDefs = computed(() => {
+  const kw = props.api.columnSettingKeyword.trim().toLowerCase();
+  const list = [...draftDefs.value].sort((a, b) => a.order - b.order);
+  if (!kw) return list;
+  return list.filter((c) => {
+    if (c.label.toLowerCase().includes(kw)) return true;
+    return c.fields?.some((f) => f.label.toLowerCase().includes(kw)) ?? false;
+  });
+});
+
+function draftColumnVisibleChange(col: ColumnDef, val: boolean) {
+  col.visible = val;
+  if (val && col.fields?.length) {
+    col.fields.forEach((f) => { f.visible = true; });
+  }
+}
+
+function draftColumnTemplateChange(id: string) {
+  const t = props.api.columnTemplates.find((x) => x.id === id);
+  if (!t) return;
+  const templateMap = new Map(t.columns.map((c) => [c.key, c]));
+  draftDefs.value = draftDefs.value.map((d) => {
+    const tc = templateMap.get(d.key);
+    if (!tc) return d;
+    return { ...d, visible: tc.visible, fixed: tc.fixed, order: tc.order,
+      fields: tc.fields ? tc.fields.map((f) => ({ ...f })) : d.fields };
+  });
+}
+
+function draftReset() {
+  draftDefs.value = deepCloneCols(props.api.columnDefs);
+  props.api.columnSettingTemplate = 'default';
+}
+
+function draftBatchOp(op: 'hide' | 'show' | 'pinTop' | 'pinBottom' | 'moveUp' | 'moveDown') {
+  const checked = draftDefs.value.filter((c) => c.checked);
+  if (!checked.length) {
+    // 直接委托 api 显示提示（仅 toast）
+    props.api.batchColumnOp(op);
+    return;
+  }
+  const sorted = [...draftDefs.value].sort((a, b) => a.order - b.order);
+  const keys = new Set(checked.map((c) => c.key));
+  if (op === 'hide') {
+    checked.forEach((c) => (c.visible = false));
+  } else if (op === 'show') {
+    checked.forEach((c) => {
+      c.visible = true;
+      if (c.fields?.length) c.fields.forEach((f) => { f.visible = true; });
+    });
+  } else if (op === 'pinTop') {
+    let minOrder = Math.min(...sorted.map((c) => c.order));
+    checked.forEach((c) => { c.fixed = 'left'; c.order = --minOrder; });
+  } else if (op === 'pinBottom') {
+    let maxOrder = Math.max(...sorted.map((c) => c.order));
+    checked.forEach((c) => { c.fixed = 'right'; c.order = ++maxOrder; });
+  } else if (op === 'moveUp') {
+    checked.forEach((c) => {
+      const idx = sorted.findIndex((x) => x.key === c.key);
+      if (idx > 0) {
+        const prev = sorted[idx - 1];
+        if (prev && !keys.has(prev.key)) [c.order, prev.order] = [prev.order, c.order];
+      }
+    });
+  } else if (op === 'moveDown') {
+    checked.forEach((c) => {
+      const idx = sorted.findIndex((x) => x.key === c.key);
+      if (idx >= 0 && idx < sorted.length - 1) {
+        const next = sorted[idx + 1];
+        if (next && !keys.has(next.key)) [c.order, next.order] = [next.order, c.order];
+      }
+    });
+  }
+}
+
+function saveDraft() {
+  props.api.columnDefs = deepCloneCols(draftDefs.value);
+  props.api.columnSettingVisible = false;
+}
 </script>
 
 <template>
   <div class="table-column-setting-wrap">
-    <ElPopover
-      v-model:visible="api.columnSettingVisible"
-      placement="bottom-end"
-      :width="520"
-      trigger="click"
+    <span class="column-setting-icon" title="列设置" @click="api.columnSettingVisible = true">
+      <ElIcon :size="18"><SetUp /></ElIcon>
+    </span>
+
+    <ElDialog
+      v-model="api.columnSettingVisible"
+      title="列设置"
+      width="560px"
+      :close-on-click-modal="false"
     >
-      <template #reference>
-        <span class="column-setting-icon" title="列设置">
-          <ElIcon :size="18"><SetUp /></ElIcon>
-        </span>
-      </template>
       <div class="column-setting-panel">
         <div class="column-setting-header">
           <ElInput
@@ -53,41 +144,40 @@ defineProps<{
               size="small"
               placeholder="列表样式"
               class="column-setting-select"
-              @change="api.onColumnTemplateChange"
+              @change="draftColumnTemplateChange"
             >
               <ElOption v-for="t in api.columnTemplates" :key="t.id" :label="t.name" :value="t.id" />
             </ElSelect>
-            <ElButton type="primary" size="small" @click="api.resetColumnTemplate">重置</ElButton>
           </div>
         </div>
         <div class="column-setting-batch">
           <ElTooltip content="隐藏" placement="top">
-            <span class="column-setting-batch-icon" @click="api.batchColumnOp('hide')">
+            <span class="column-setting-batch-icon" @click="draftBatchOp('hide')">
               <ElIcon :size="18"><Hide /></ElIcon>
             </span>
           </ElTooltip>
           <ElTooltip content="显示" placement="top">
-            <span class="column-setting-batch-icon" @click="api.batchColumnOp('show')">
+            <span class="column-setting-batch-icon" @click="draftBatchOp('show')">
               <ElIcon :size="18"><View /></ElIcon>
             </span>
           </ElTooltip>
           <ElTooltip content="置顶" placement="top">
-            <span class="column-setting-batch-icon" @click="api.batchColumnOp('pinTop')">
+            <span class="column-setting-batch-icon" @click="draftBatchOp('pinTop')">
               <ElIcon :size="18"><Top /></ElIcon>
             </span>
           </ElTooltip>
           <ElTooltip content="置底" placement="top">
-            <span class="column-setting-batch-icon" @click="api.batchColumnOp('pinBottom')">
+            <span class="column-setting-batch-icon" @click="draftBatchOp('pinBottom')">
               <ElIcon :size="18"><Bottom /></ElIcon>
             </span>
           </ElTooltip>
           <ElTooltip content="上移" placement="top">
-            <span class="column-setting-batch-icon" @click="api.batchColumnOp('moveUp')">
+            <span class="column-setting-batch-icon" @click="draftBatchOp('moveUp')">
               <ElIcon :size="18"><ArrowUp /></ElIcon>
             </span>
           </ElTooltip>
           <ElTooltip content="下移" placement="top">
-            <span class="column-setting-batch-icon" @click="api.batchColumnOp('moveDown')">
+            <span class="column-setting-batch-icon" @click="draftBatchOp('moveDown')">
               <ElIcon :size="18"><ArrowDown /></ElIcon>
             </span>
           </ElTooltip>
@@ -100,7 +190,7 @@ defineProps<{
             <span class="col-vis">隐藏/显示</span>
             <span class="col-fix">固定位置</span>
           </div>
-          <template v-for="(col, idx) in api.filteredColumnDefs" :key="col.key">
+          <template v-for="(col, idx) in draftFilteredDefs" :key="col.key">
             <div class="column-setting-row">
               <span class="col-check">
                 <ElCheckbox v-model="col.checked" />
@@ -111,7 +201,7 @@ defineProps<{
                 <ElSwitch
                   :model-value="col.visible"
                   size="small"
-                  @update:model-value="(v) => api.onColumnVisibleChange(col, !!v)"
+                  @update:model-value="(v) => draftColumnVisibleChange(col, !!v)"
                 />
               </span>
               <span class="col-fix">
@@ -146,7 +236,8 @@ defineProps<{
                 </span>
               </span>
             </div>
-            <template v-if="api.isMultiFieldColumnDef(col)">
+            <!-- 子字段控制暂隐藏 -->
+            <!-- <template v-if="api.isMultiFieldColumnDef(col)">
               <div v-for="f in col.fields" :key="col.key + '-' + f.key" class="column-setting-subrow">
                 <span class="col-check" />
                 <span class="col-num" />
@@ -160,15 +251,19 @@ defineProps<{
                 </span>
                 <span class="col-fix" />
               </div>
-            </template>
+            </template> -->
           </template>
         </div>
-        <div class="column-setting-footer">
-          <ElButton type="primary" @click="api.openSaveColumnTemplate">另存为</ElButton>
-          <ElButton type="primary" @click="api.saveCurrentColumnTemplate">保存</ElButton>
-        </div>
       </div>
-    </ElPopover>
+
+      <template #footer>
+        <div class="column-setting-dialog-footer">
+          <ElButton @click="api.openSaveColumnTemplate">另存为</ElButton>
+          <ElButton @click="draftReset">重置</ElButton>
+          <ElButton type="primary" @click="saveDraft">保存</ElButton>
+        </div>
+      </template>
+    </ElDialog>
 
     <ElDialog v-model="api.saveTemplateVisible" title="另存为列设置模版" width="400px">
       <ElInput v-model="api.saveTemplateName" placeholder="输入模版名称" clearable @keydown.enter="api.saveColumnTemplate" />
@@ -210,23 +305,24 @@ defineProps<{
 
 .column-setting-header {
   display: flex;
-  flex-direction: column;
   gap: 8px;
+  align-items: center;
 }
 
 .column-setting-search {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
 }
 
 .column-setting-tpl {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .column-setting-select {
-  flex: 1;
-  min-width: 0;
+  width: 120px;
 }
 
 .column-setting-batch {
@@ -234,21 +330,31 @@ defineProps<{
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  padding: 6px 8px;
+  background: var(--el-fill-color-light);
+  border-radius: 4px;
 }
 
 .column-setting-batch-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
   cursor: pointer;
   color: var(--el-text-color-regular);
-  padding: 4px;
-  border-radius: 4px;
+  background: var(--el-fill-color-blank);
+  transition: color 0.2s, background 0.2s, border-color 0.2s;
 }
 
 .column-setting-batch-icon:hover {
-  color: var(--el-color-primary);
-  background: var(--el-fill-color-light);
+  color: #fff;
+  background: var(--el-color-primary);
+  border-color: var(--el-color-primary);
 }
 
 .column-fix-seg {
@@ -281,8 +387,8 @@ defineProps<{
   display: flex;
   align-items: center;
   min-height: 32px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--el-border-color-lighter);
-  padding-left: 8px;
 }
 
 .column-name--sub {
@@ -378,11 +484,9 @@ defineProps<{
   flex-shrink: 0;
 }
 
-.column-setting-footer {
+.column-setting-dialog-footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  flex-wrap: wrap;
-  padding-top: 4px;
 }
 </style>

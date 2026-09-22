@@ -1,5 +1,5 @@
-<script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+·<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   ArrowDown,
@@ -18,44 +18,25 @@ import { useScopedContextMenu } from '@/composables/useScopedContextMenu';
 import firewallIconUrl from '@/assets/icons/防火墙@2x.png';
 import routerIconUrl from '@/assets/icons/路由器.png';
 import loadBalancerIconUrl from '@/assets/icons/负载均衡.png';
+import {
+  DEVICE_CATALOG,
+  SECURITY_ZONE_CATALOG,
+  getCatalogDevice,
+  getCatalogZone,
+  type CatalogDevice,
+  type CatalogZone,
+  type DeviceKind,
+  type ZoneSource,
+  type AssetType,
+  type DeviceRoute,
+} from '@/api/mock/network-topology-catalog';
 
-type DeviceKind = 'firewall' | 'router' | 'load-balancer';
 type AssetDialogType = DeviceKind | 'security-zone';
 type UpdateFrequency = 'hourly' | 'daily' | 'none';
 type LineStyle = 'straight' | 'polyline' | 'curve';
 type ContextMenuKind = 'group' | 'device' | 'zone' | 'line' | null;
 type DragKind = 'device' | 'zone-move' | 'security-zone-node' | null;
 type DeviceAnchor = 'top' | 'right' | 'bottom' | 'left';
-type ZoneSource = 'interface' | 'route' | 'custom';
-type AssetType = 'subnet' | 'security-zone';
-
-interface DeviceRoute {
-  interfaceName: string;
-  interfaceSegment: string;
-  interfaceIp: string;
-  nextHop: string;
-}
-
-interface CatalogDevice {
-  id: string;
-  name: string;
-  kind: DeviceKind;
-  ip: string;
-  address: string;
-  remark: string;
-  routes: DeviceRoute[];
-}
-
-interface CatalogZone {
-  id: string;
-  name: string;
-  address: string;
-  remark: string;
-  linkedDeviceIds: string[];
-  boundaryDeviceIds: string[];
-  source: ZoneSource;
-  assetType: AssetType;
-}
 
 interface TopologyDevice extends CatalogDevice {
   x: number;
@@ -71,7 +52,7 @@ interface TopologyZone {
   y: number;
   width: number;
   height: number;
-  linkedDeviceIds: string[];
+  linkedSecurityZoneIds: string[];
   source: 'catalog' | 'custom';
   readonly: boolean;
   zIndex: number;
@@ -116,280 +97,15 @@ interface TopologyGroup {
 
 const STORAGE_KEY = 'policyChangeNetworkTopology.state';
 
-const DEVICE_CATALOG: CatalogDevice[] = [
-  {
-    id: 'fw-core-1',
-    name: 'FW-Core-01',
-    kind: 'firewall',
-    ip: '192.168.15.10',
-    address: '核心防火墙 A',
-    remark: '负责核心业务区南北向流量',
-    routes: [
-      { interfaceName: 'GE0/0/1', interfaceSegment: '192.168.15.0/24', interfaceIp: '192.168.15.10', nextHop: '172.16.10.1' },
-      { interfaceName: 'GE0/0/2', interfaceSegment: '172.16.10.0/24', interfaceIp: '172.16.10.254', nextHop: '192.168.20.8' },
-      { interfaceName: 'GE0/0/3', interfaceSegment: '172.16.11.0/24', interfaceIp: '172.16.11.254', nextHop: '172.16.10.1' },
-    ],
-  },
-  {
-    id: 'fw-edge-1',
-    name: 'FW-Edge-01',
-    kind: 'firewall',
-    ip: '10.10.10.2',
-    address: '边界防火墙',
-    remark: '连接互联网出口',
-    routes: [
-      { interfaceName: 'GE0/1/1', interfaceSegment: '10.10.10.0/24', interfaceIp: '10.10.10.2', nextHop: '172.16.21.1' },
-      { interfaceName: 'GE0/1/2', interfaceSegment: '172.16.21.0/24', interfaceIp: '172.16.21.254', nextHop: '192.168.30.2' },
-      { interfaceName: 'GE0/1/3', interfaceSegment: '10.10.11.0/24', interfaceIp: '10.10.11.254', nextHop: '192.168.30.9' },
-    ],
-  },
-  {
-    id: 'rt-core-1',
-    name: 'RT-Core-01',
-    kind: 'router',
-    ip: '172.16.10.1',
-    address: '核心路由器',
-    remark: '聚合多个业务网段',
-    routes: [
-      { interfaceName: 'Eth1/0/1', interfaceSegment: '172.16.10.0/24', interfaceIp: '172.16.10.1', nextHop: '192.168.15.10' },
-      { interfaceName: 'Eth1/0/2', interfaceSegment: '192.168.20.0/24', interfaceIp: '192.168.20.1', nextHop: '192.168.20.8' },
-      { interfaceName: 'Eth1/0/3', interfaceSegment: '172.16.20.0/24', interfaceIp: '172.16.20.1', nextHop: '10.10.10.2' },
-    ],
-  },
-  {
-    id: 'rt-branch-1',
-    name: 'RT-Branch-01',
-    kind: 'router',
-    ip: '172.16.20.2',
-    address: '分支路由器',
-    remark: '连接办公区',
-    routes: [
-      { interfaceName: 'Eth2/0/1', interfaceSegment: '172.16.21.0/24', interfaceIp: '172.16.21.2', nextHop: '10.10.10.2' },
-      { interfaceName: 'Eth2/0/2', interfaceSegment: '192.168.30.0/24', interfaceIp: '192.168.30.2', nextHop: '192.168.30.9' },
-      { interfaceName: 'Eth2/0/3', interfaceSegment: '172.16.22.0/24', interfaceIp: '172.16.22.2', nextHop: '10.10.10.2' },
-    ],
-  },
-  {
-    id: 'lb-app-1',
-    name: 'LB-App-01',
-    kind: 'load-balancer',
-    ip: '192.168.20.8',
-    address: '应用负载均衡',
-    remark: '核心业务流量分发',
-    routes: [
-      { interfaceName: 'LB-VLAN10', interfaceSegment: '192.168.20.0/24', interfaceIp: '192.168.20.8', nextHop: '172.16.10.1' },
-      { interfaceName: 'LB-VLAN20', interfaceSegment: '192.168.15.0/24', interfaceIp: '192.168.15.8', nextHop: '192.168.15.10' },
-      { interfaceName: 'LB-VLAN30', interfaceSegment: '172.16.12.0/24', interfaceIp: '172.16.12.8', nextHop: '172.16.10.1' },
-    ],
-  },
-  {
-    id: 'lb-web-1',
-    name: 'LB-Web-01',
-    kind: 'load-balancer',
-    ip: '192.168.30.9',
-    address: '门户负载均衡',
-    remark: '门户系统集群入口',
-    routes: [
-      { interfaceName: 'LB-DMZ-1', interfaceSegment: '192.168.30.0/24', interfaceIp: '192.168.30.9', nextHop: '172.16.21.2' },
-      { interfaceName: 'LB-DMZ-2', interfaceSegment: '10.10.10.0/24', interfaceIp: '10.10.10.9', nextHop: '10.10.10.2' },
-      { interfaceName: 'LB-DMZ-3', interfaceSegment: '192.168.32.0/24', interfaceIp: '192.168.32.9', nextHop: '10.10.10.2' },
-    ],
-  },
-];
+const router = useRouter();
 
-const SECURITY_ZONE_CATALOG: CatalogZone[] = [
-  {
-    id: 'zone-core-biz',
-    name: '核心业务区',
-    address: '192.168.15.0/24',
-    remark: 'ERP 与数据库所在区域',
-    linkedDeviceIds: ['fw-core-1', 'lb-app-1'],
-    boundaryDeviceIds: ['fw-core-1'],
-    source: 'interface',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-core-db',
-    name: '数据库域',
-    address: '192.168.16.0/24',
-    remark: '核心数据库访问域',
-    linkedDeviceIds: ['fw-core-1'],
-    boundaryDeviceIds: [],
-    source: 'interface',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-core-route',
-    name: '路由汇聚域',
-    address: '172.16.10.0/24',
-    remark: '核心路由汇聚网段',
-    linkedDeviceIds: ['fw-core-1', 'rt-core-1', 'lb-app-1'],
-    boundaryDeviceIds: [],
-    source: 'route',
-    assetType: 'subnet',
-  },
-  {
-    id: 'zone-core-access',
-    name: '核心访问域',
-    address: '172.16.11.0/24',
-    remark: '防火墙与路由器共用访问域',
-    linkedDeviceIds: ['fw-core-1', 'rt-core-1'],
-    boundaryDeviceIds: [],
-    source: 'custom',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-core-service',
-    name: '服务承载子网',
-    address: '192.168.20.0/24',
-    remark: '核心应用服务域',
-    linkedDeviceIds: ['rt-core-1', 'lb-app-1'],
-    boundaryDeviceIds: [],
-    source: 'route',
-    assetType: 'subnet',
-  },
-  {
-    id: 'zone-core-shared',
-    name: '核心共享域',
-    address: '172.16.12.0/24',
-    remark: '核心三设备共享域',
-    linkedDeviceIds: ['fw-core-1', 'rt-core-1', 'lb-app-1'],
-    boundaryDeviceIds: [],
-    source: 'custom',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-core-backup',
-    name: '核心备份域',
-    address: '192.168.18.0/24',
-    remark: '核心业务备份链路',
-    linkedDeviceIds: ['fw-core-1', 'lb-app-1'],
-    boundaryDeviceIds: [],
-    source: 'interface',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-core-mgmt',
-    name: '核心管理域',
-    address: '172.16.13.0/24',
-    remark: '核心设备管理平面',
-    linkedDeviceIds: ['fw-core-1', 'rt-core-1'],
-    boundaryDeviceIds: [],
-    source: 'custom',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-core-app',
-    name: '应用前置域',
-    address: '192.168.21.0/24',
-    remark: '负载均衡前置服务域',
-    linkedDeviceIds: ['lb-app-1'],
-    boundaryDeviceIds: [],
-    source: 'interface',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-office',
-    name: '办公出口子网',
-    address: '192.168.30.0/24',
-    remark: '终端办公访问区域',
-    linkedDeviceIds: ['rt-branch-1', 'lb-web-1'],
-    boundaryDeviceIds: [],
-    source: 'route',
-    assetType: 'subnet',
-  },
-  {
-    id: 'zone-office-terminal',
-    name: '办公终端域',
-    address: '192.168.31.0/24',
-    remark: '单设备终端接入域',
-    linkedDeviceIds: ['rt-branch-1'],
-    boundaryDeviceIds: [],
-    source: 'interface',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-edge-extranet',
-    name: '外联接入域',
-    address: '10.10.10.0/24',
-    remark: '出口外联网段',
-    linkedDeviceIds: ['fw-edge-1', 'rt-branch-1'],
-    boundaryDeviceIds: ['fw-edge-1'],
-    source: 'route',
-    assetType: 'subnet',
-  },
-  {
-    id: 'zone-office-egress',
-    name: '办公出口子网',
-    address: '172.16.21.0/24',
-    remark: '边界与办公路由共享域',
-    linkedDeviceIds: ['fw-edge-1', 'rt-branch-1', 'lb-web-1'],
-    boundaryDeviceIds: ['fw-edge-1'],
-    source: 'custom',
-    assetType: 'subnet',
-  },
-  {
-    id: 'zone-office-public',
-    name: '门户发布域',
-    address: '192.168.32.0/24',
-    remark: '边界和门户负载共用域',
-    linkedDeviceIds: ['fw-edge-1', 'lb-web-1'],
-    boundaryDeviceIds: ['fw-edge-1'],
-    source: 'route',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-office-collab',
-    name: '协作接入域',
-    address: '192.168.33.0/24',
-    remark: '办公协作访问域',
-    linkedDeviceIds: ['rt-branch-1', 'lb-web-1'],
-    boundaryDeviceIds: [],
-    source: 'interface',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-office-shared',
-    name: '办公共享域',
-    address: '172.16.22.0/24',
-    remark: '办公出口三设备共享域',
-    linkedDeviceIds: ['fw-edge-1', 'rt-branch-1', 'lb-web-1'],
-    boundaryDeviceIds: [],
-    source: 'custom',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-web-dmz',
-    name: '门户DMZ域',
-    address: '192.168.34.0/24',
-    remark: '门户发布单设备域',
-    linkedDeviceIds: ['lb-web-1'],
-    boundaryDeviceIds: [],
-    source: 'interface',
-    assetType: 'security-zone',
-  },
-  {
-    id: 'zone-edge-security',
-    name: '边界安全域',
-    address: '10.10.11.0/24',
-    remark: '边界与门户联合安全域',
-    linkedDeviceIds: ['fw-edge-1', 'lb-web-1'],
-    boundaryDeviceIds: ['fw-edge-1'],
-    source: 'custom',
-    assetType: 'security-zone',
-  },
-];
+// DEVICE_CATALOG / SECURITY_ZONE_CATALOG / getCatalogDevice / getCatalogZone
+// 已迁移至 @/api/mock/network-topology-catalog.ts，此处通过 import 引入。
 
 const UPDATE_FREQUENCY_OPTIONS: Array<{ label: string; value: UpdateFrequency }> = [
-  { label: '每小时', value: 'hourly' },
-  { label: '每天', value: 'daily' },
-  { label: '不更新', value: 'none' },
-];
-
-const LINE_STYLE_OPTIONS: Array<{ label: string; value: LineStyle }> = [
-  { label: '直线', value: 'straight' },
-  { label: '折线', value: 'polyline' },
-  { label: '曲线', value: 'curve' },
+  { label: '每小时更新拓扑', value: 'hourly' },
+  { label: '每天更新拓扑', value: 'daily' },
+  { label: '手动更新', value: 'none' },
 ];
 
 const DEVICE_ICON_URL: Record<DeviceKind, string> = {
@@ -407,12 +123,11 @@ const DEVICE_ANCHORS: Array<{ key: DeviceAnchor; className: string }> = [
 
 const DEFAULT_CANVAS_WIDTH_PX = 1200;
 const DEFAULT_CANVAS_HEIGHT_PX = 720;
-const DEVICE_NODE_WIDTH_PX = 118;
-const DEVICE_NODE_HEIGHT_PX = 126;
+const DEVICE_NODE_WIDTH_PX = 59;
+const DEVICE_NODE_HEIGHT_PX = 63;
 const ZONE_DEVICE_PADDING_PX = 30;
 const ZONE_DEVICE_GAP_PX = 20;
 
-const router = useRouter();
 const pageRootRef = ref<HTMLElement | null>(null);
 const canvasRef = ref<HTMLElement | null>(null);
 
@@ -422,17 +137,7 @@ function nowLabel() {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 }
 
-function getCatalogDevice(id: string) {
-  const device = DEVICE_CATALOG.find((item) => item.id === id);
-  if (!device) throw new Error(`Missing catalog device: ${id}`);
-  return device;
-}
-
-function getCatalogZone(id: string) {
-  const zone = SECURITY_ZONE_CATALOG.find((item) => item.id === id);
-  if (!zone) throw new Error(`Missing catalog zone: ${id}`);
-  return zone;
-}
+// getCatalogDevice / getCatalogZone 已从 @/api/mock/network-topology-catalog 导入
 
 function buildDeviceFromCatalog(item: CatalogDevice, order: number): TopologyDevice {
   const column = order % 3;
@@ -444,7 +149,7 @@ function buildDeviceFromCatalog(item: CatalogDevice, order: number): TopologyDev
   };
 }
 
-function buildZoneFromCatalog(item: CatalogZone, order: number, linkedDeviceIds: string[] = item.linkedDeviceIds): TopologyZone {
+function buildZoneFromCatalog(item: CatalogZone, order: number): TopologyZone {
   return {
     id: `${item.id}-${order}`,
     name: item.name,
@@ -454,7 +159,7 @@ function buildZoneFromCatalog(item: CatalogZone, order: number, linkedDeviceIds:
     y: 10 + order * 6,
     width: 32,
     height: 26,
-    linkedDeviceIds: [...linkedDeviceIds],
+    linkedSecurityZoneIds: [],
     source: 'catalog',
     readonly: false,
     zIndex: 1 + order,
@@ -545,7 +250,7 @@ function normalizeZones(groups: TopologyGroup[]) {
       ...zone,
       readonly: false,
       zIndex: typeof zone.zIndex === 'number' ? zone.zIndex : index + 1,
-      linkedDeviceIds: Array.isArray(zone.linkedDeviceIds) ? zone.linkedDeviceIds : [],
+      linkedSecurityZoneIds: Array.isArray(zone.linkedSecurityZoneIds) ? zone.linkedSecurityZoneIds : [],
     })),
   }));
 }
@@ -626,7 +331,7 @@ const groupDialogVisible = ref(false);
 const groupDialogMode = ref<'create' | 'edit'>('create');
 const groupForm = reactive({ id: '', name: '', remark: '', isDefault: false });
 const zoneDialogVisible = ref(false);
-const zoneForm = reactive({ id: '', name: '', address: '', remark: '', linkedDeviceIds: [] as string[] });
+const zoneForm = reactive({ id: '', name: '', address: '', remark: '', linkedSecurityZoneIds: [] as string[] });
 const zoneDeviceDialogVisible = ref(false);
 const zoneDeviceDraftIds = ref<string[]>([]);
 const lineStyle = ref<LineStyle>('straight');
@@ -683,36 +388,8 @@ const currentUpdateFrequency = computed({
 
 const currentUpdatedAt = computed(() => selectedGroup.value?.updatedAt ?? '--');
 
-function ipToNumber(ip: string) {
-  const parts = ip.trim().split('.').map((item) => Number(item));
-  if (parts.length !== 4 || parts.some((part) => Number.isNaN(part) || part < 0 || part > 255)) return null;
-  return (((parts[0] ?? 0) << 24) >>> 0) + ((parts[1] ?? 0) << 16) + ((parts[2] ?? 0) << 8) + (parts[3] ?? 0);
-}
-
-function isIpInCidr(ip: string, cidr: string) {
-  const [network, prefixRaw] = cidr.trim().split('/');
-  const ipValue = ipToNumber(ip);
-  const networkValue = ipToNumber(network ?? '');
-  const prefix = Number(prefixRaw);
-  if (ipValue === null || networkValue === null || Number.isNaN(prefix) || prefix < 0 || prefix > 32) return false;
-  if (prefix === 0) return true;
-  const mask = prefix === 32 ? 0xffffffff : ((0xffffffff << (32 - prefix)) >>> 0);
-  return (ipValue & mask) === (networkValue & mask);
-}
-
 function getCatalogSubnetByAddress(address: string) {
   return SECURITY_ZONE_CATALOG.find((zone) => zone.assetType === 'subnet' && zone.address === address) ?? null;
-}
-
-interface ResolvedSubnetMatch {
-  address: string;
-  name: string;
-  source: ZoneSource;
-  boundaryDeviceIds: string[];
-  activeDeviceIds: string[];
-  direct: boolean;
-  sourceInterfaceName: string;
-  targetInterfaceName: string;
 }
 
 function resolveDirectConnectedDeviceIds(activeDeviceIds: string[], boundaryDeviceIds: string[]) {
@@ -720,117 +397,69 @@ function resolveDirectConnectedDeviceIds(activeDeviceIds: string[], boundaryDevi
   return activeDeviceIds.filter((deviceId) => boundaryDeviceIds.includes(deviceId));
 }
 
-function dedupeResolvedMatches(matches: ResolvedSubnetMatch[]) {
-  const map = new Map<string, ResolvedSubnetMatch>();
-  matches.forEach((match) => {
-    const key = `${match.direct}-${match.address}-${match.sourceInterfaceName}-${match.targetInterfaceName}`;
-    if (!map.has(key)) map.set(key, match);
-  });
-  return [...map.values()];
-}
-
-function findDirectSubnets(source: TopologyDevice, target: TopologyDevice) {
-  const matches: ResolvedSubnetMatch[] = [];
-  for (const route of source.routes) {
-    const matched = target.routes.find((targetRoute) => route.nextHop === targetRoute.interfaceIp || isIpInCidr(route.nextHop, targetRoute.interfaceSegment));
-    if (!matched) continue;
-    const catalog = getCatalogSubnetByAddress(route.interfaceSegment);
-    matches.push({
-      address: route.interfaceSegment,
-      name: catalog?.name ?? '',
-      source: catalog?.source ?? 'route',
-      boundaryDeviceIds: catalog?.boundaryDeviceIds ?? [],
-      activeDeviceIds: [source.id, target.id],
-      direct: true,
-      sourceInterfaceName: route.interfaceName,
-      targetInterfaceName: matched.interfaceName,
-    });
-  }
-  return dedupeResolvedMatches(matches);
-}
-
-function findIndirectSubnets(source: TopologyDevice, target: TopologyDevice) {
-  const matches: ResolvedSubnetMatch[] = [];
-  for (const routeA of source.routes) {
-    for (const routeB of target.routes) {
-      if (!isIpInCidr(routeA.nextHop, routeB.interfaceSegment)) continue;
-      if (!isIpInCidr(routeB.nextHop, routeA.interfaceSegment)) continue;
-      const catalog = getCatalogSubnetByAddress(routeA.interfaceSegment);
-      matches.push({
-        address: routeA.interfaceSegment,
-        name: catalog?.name ?? '',
-        source: catalog?.source ?? 'custom',
-        boundaryDeviceIds: catalog?.boundaryDeviceIds ?? [],
-        activeDeviceIds: [source.id, target.id],
-        direct: false,
-        sourceInterfaceName: routeA.interfaceName,
-        targetInterfaceName: routeB.interfaceName,
-      });
+// 新的子网判定逻辑：直接以设备接口路由的目标网段（interfaceSegment）为子网来源，
+// 相同的 `network/prefix` 合并为同一子网；对子网内所有设备构建设备-子网-设备的连线。
+function buildSubnetsFromInterfaceRoutes(devices: TopologyDevice[]) {
+  const subnetMap = new Map<string, { address: string; name: string; source: ZoneSource; boundaryDeviceIds: string[]; members: Array<{ deviceId: string; interfaceName: string }> }>();
+  for (const device of devices) {
+    const routes = normalizeDeviceRoutes(device);
+    for (const route of routes) {
+      const key = (route.interfaceSegment || '').trim();
+      if (!key) continue;
+      if (!subnetMap.has(key)) {
+        const catalog = getCatalogSubnetByAddress(key);
+        subnetMap.set(key, {
+          address: key,
+          name: catalog?.name ?? '',
+          source: catalog?.source ?? 'interface',
+          boundaryDeviceIds: catalog?.boundaryDeviceIds ?? [],
+          members: [],
+        });
+      }
+      subnetMap.get(key)!.members.push({ deviceId: device.id, interfaceName: route.interfaceName });
     }
   }
-  return dedupeResolvedMatches(matches);
-}
-
-function resolveAutoConnections(source: TopologyDevice, target: TopologyDevice) {
-  const directMatches = findDirectSubnets(source, target);
-  if (directMatches.length) return directMatches;
-
-  const reverseDirectMatches = findDirectSubnets(target, source).map((match) => ({
-    ...match,
-    activeDeviceIds: [source.id, target.id],
-    sourceInterfaceName: match.targetInterfaceName,
-    targetInterfaceName: match.sourceInterfaceName,
-  }));
-  if (reverseDirectMatches.length) return dedupeResolvedMatches(reverseDirectMatches);
-
-  return dedupeResolvedMatches([
-    ...findIndirectSubnets(source, target),
-    ...findIndirectSubnets(target, source).map((match) => ({
-      ...match,
-      activeDeviceIds: [source.id, target.id],
-      sourceInterfaceName: match.targetInterfaceName,
-      targetInterfaceName: match.sourceInterfaceName,
-    })),
-  ]);
+  return subnetMap;
 }
 
 const autoConnections = computed<AutoConnection[]>(() => {
   if (!selectedGroup.value) return [];
   const devices = selectedGroup.value.devices;
   const results: AutoConnection[] = [];
-  for (let index = 0; index < devices.length; index += 1) {
-    const source = devices[index];
-    if (!source) continue;
-    for (let inner = index + 1; inner < devices.length; inner += 1) {
-      const target = devices[inner];
-      if (!target) continue;
-      const matches = resolveAutoConnections(source, target);
-      if (!matches.length) continue;
-      const sourcePoint = getDeviceIconCenterPoint(source);
-      const targetPoint = getDeviceIconCenterPoint(target);
-      const dx = targetPoint.x - sourcePoint.x;
-      const dy = targetPoint.y - sourcePoint.y;
-      const length = Math.hypot(dx, dy) || 1;
-      const normalX = -dy / length;
-      const normalY = dx / length;
-      matches.forEach((match, matchIndex) => {
-        const offset = matches.length > 1 ? (matchIndex - (matches.length - 1) / 2) * 6 : 0;
+
+  const subnetMap = buildSubnetsFromInterfaceRoutes(devices);
+
+  for (const [address, entry] of subnetMap.entries()) {
+    const members = entry.members;
+    if (members.length < 2) continue; // 只有至少两台设备时在拓扑中显示子网
+    // 为子网内的每对设备生成一条设备-子网-设备的连线
+    for (let i = 0; i < members.length; i += 1) {
+      for (let j = i + 1; j < members.length; j += 1) {
+        const a = members[i]!;
+        const b = members[j]!;
+        const source = devices.find((d) => d.id === a!.deviceId);
+        const target = devices.find((d) => d.id === b!.deviceId);
+        if (!source || !target) continue;
+        const sourcePoint = getDeviceIconCenterPoint(source);
+        const targetPoint = getDeviceIconCenterPoint(target);
+        const nodeX = (sourcePoint.x + targetPoint.x) / 2;
+        const nodeY = (sourcePoint.y + targetPoint.y) / 2 - 1.6; // 微调位置
         results.push({
-          id: `auto-${source.id}-${target.id}-${match.address}-${matchIndex}`,
-          sourceId: source.id,
-          targetId: target.id,
-          direct: match.direct,
-          sourceInterfaceName: match.sourceInterfaceName,
-          targetInterfaceName: match.targetInterfaceName,
-          subnetNodeId: `subnet-${source.id}-${target.id}-${match.address}-${matchIndex}`,
-          subnetAddress: match.address,
-          subnetName: match.name,
-          subnetSource: match.source,
-          subnetBoundaryDeviceIds: match.boundaryDeviceIds,
-          nodeX: (sourcePoint.x + targetPoint.x) / 2 + normalX * offset,
-          nodeY: (sourcePoint.y + targetPoint.y) / 2 + normalY * offset,
+          id: `auto-${a!.deviceId}-${b!.deviceId}-${address}`,
+          sourceId: a!.deviceId,
+          targetId: b!.deviceId,
+          direct: true,
+          sourceInterfaceName: a!.interfaceName,
+          targetInterfaceName: b!.interfaceName,
+          subnetNodeId: `subnet-${address}`,
+          subnetAddress: address,
+          subnetName: entry.name,
+          subnetSource: 'interface',
+          subnetBoundaryDeviceIds: entry.boundaryDeviceIds,
+          nodeX,
+          nodeY,
         });
-      });
+      }
     }
   }
   return results;
@@ -974,7 +603,7 @@ function confirmAssetSelection() {
     assetDialogSelectedIds.value.forEach((id, index) => {
       const item = SECURITY_ZONE_CATALOG.find((zone) => zone.id === id);
       if (!item || existingZoneNames.has(item.name)) return;
-      const zone = buildZoneFromCatalog(item, nextGroup.zones.length + index, []);
+      const zone = buildZoneFromCatalog(item, nextGroup.zones.length + index);
       nextGroup.zones.push(zone);
       fitZoneToDevices(zone, []);
       existingZoneNames.add(item.name);
@@ -1024,69 +653,65 @@ function openZoneDialog(zoneId: string) {
   zoneForm.name = zone.name;
   zoneForm.address = zone.address;
   zoneForm.remark = zone.remark;
-  zoneForm.linkedDeviceIds = [...zone.linkedDeviceIds];
+  zoneForm.linkedSecurityZoneIds = [...zone.linkedSecurityZoneIds];
   zoneDialogVisible.value = true;
   closeContextMenu();
 }
 
-function deviceModelLabel(kind: DeviceKind) {
-  if (kind === 'firewall') return '防火墙';
-  if (kind === 'router') return '路由交换';
-  return '负载均衡';
-}
-
-const zoneLinkedDeviceSummary = computed(() => {
-  if (!zoneForm.linkedDeviceIds.length) return '未选择关联设备';
-  const names = zoneForm.linkedDeviceIds
-    .map((id) => DEVICE_CATALOG.find((item) => item.id === id)?.name)
+const zoneLinkedSecurityZoneSummary = computed(() => {
+  if (!zoneForm.linkedSecurityZoneIds.length) return '未选择关联安全域';
+  const names = zoneForm.linkedSecurityZoneIds
+    .map((id) => SECURITY_ZONE_CATALOG.find((item) => item.id === id)?.name)
     .filter((name): name is string => Boolean(name));
-  return names.slice(0, 2).join('、') + (names.length > 2 ? ` 等${names.length}台` : '');
+  return names.slice(0, 2).join('、') + (names.length > 2 ? ` 等${names.length}条` : '');
 });
 
-const zoneDeviceRows = computed(() =>
-  DEVICE_CATALOG.map((device) => ({
-    id: device.id,
-    model: deviceModelLabel(device.kind),
-    name: device.name,
-    ip: device.ip,
+const zoneSecurityZoneRows = computed(() =>
+  SECURITY_ZONE_CATALOG.map((item) => ({
+    id: item.id,
+    name: item.name,
+    address: item.address,
+    assetType: item.assetType === 'subnet' ? '子网' : '安全域',
+    source: item.source,
   })),
 );
 
-const zoneDeviceDisabledIds = computed(() => {
+const zoneSecurityZoneDisabledIds = computed(() => {
   if (!selectedGroup.value) return new Set<string>();
   const currentZoneId = zoneForm.id;
   return new Set(
     selectedGroup.value.zones
       .filter((zone) => zone.id !== currentZoneId)
-      .flatMap((zone) => zone.linkedDeviceIds),
+      .flatMap((zone) => zone.linkedSecurityZoneIds),
   );
 });
 
-function openZoneDeviceDialog() {
-  zoneDeviceDraftIds.value = [...zoneForm.linkedDeviceIds];
+function openZoneSecurityZoneDialog() {
+  zoneDeviceDraftIds.value = [...zoneForm.linkedSecurityZoneIds];
   zoneDeviceDialogVisible.value = true;
 }
 
-function isZoneDeviceSelectable(row: { id: string }) {
-  return !zoneDeviceDisabledIds.value.has(row.id);
+function isZoneSecurityZoneSelectable(row: { id: string }) {
+  return !zoneSecurityZoneDisabledIds.value.has(row.id);
 }
 
-function toggleZoneDeviceSelection(deviceId: string) {
-  if (zoneDeviceDisabledIds.value.has(deviceId)) return;
-  if (zoneDeviceDraftIds.value.includes(deviceId)) {
-    zoneDeviceDraftIds.value = zoneDeviceDraftIds.value.filter((id) => id !== deviceId);
+function toggleZoneSecurityZoneSelection(securityZoneId: string) {
+  if (zoneSecurityZoneDisabledIds.value.has(securityZoneId)) return;
+  if (zoneDeviceDraftIds.value.includes(securityZoneId)) {
+    zoneDeviceDraftIds.value = zoneDeviceDraftIds.value.filter((id) => id !== securityZoneId);
   } else {
-    zoneDeviceDraftIds.value = [...zoneDeviceDraftIds.value, deviceId];
+    zoneDeviceDraftIds.value = [...zoneDeviceDraftIds.value, securityZoneId];
   }
 }
 
-function confirmZoneDeviceDialog() {
-  zoneForm.linkedDeviceIds = [...zoneDeviceDraftIds.value];
+function confirmZoneSecurityZoneDialog() {
+  zoneForm.linkedSecurityZoneIds = [...zoneDeviceDraftIds.value];
   zoneDeviceDialogVisible.value = false;
 }
 
-function getZoneByDeviceId(deviceId: string) {
-  return selectedGroup.value?.zones.find((zone) => zone.linkedDeviceIds.includes(deviceId)) ?? null;
+function getZoneByDeviceId(_deviceId: string) {
+  // 自定义区域不再关联设备，仅关联安全域
+  return null;
 }
 
 function getDeviceDragBounds(zone: TopologyZone) {
@@ -1109,23 +734,6 @@ function fitZoneToDevices(zone: TopologyZone, deviceIds: string[]) {
   zone.height = clampPercent(pxToCanvasPercentY(heightPx), 18, 92);
   zone.x = clampPercent(zone.x, 2, 100 - zone.width - 2);
   zone.y = clampPercent(zone.y, 2, 100 - zone.height - 2);
-}
-
-function ensureZoneDevicesPresent(zone: TopologyZone, deviceIds: string[]) {
-  if (!selectedGroup.value || !deviceIds.length) return;
-  const catalogMap = new Map(DEVICE_CATALOG.map((device) => [device.id, device]));
-  const existingIds = new Set(selectedGroup.value.devices.map((device) => device.id));
-  deviceIds.forEach((deviceId) => {
-    if (existingIds.has(deviceId)) return;
-    const catalog = catalogMap.get(deviceId);
-    if (!catalog) return;
-    selectedGroup.value?.devices.push({
-      ...catalog,
-      x: zone.x + zone.width / 2,
-      y: zone.y + zone.height / 2,
-    });
-    existingIds.add(deviceId);
-  });
 }
 
 function layoutDevicesInsideZone(zone: TopologyZone, deviceIds: string[]) {
@@ -1159,9 +767,7 @@ function submitZoneDialog() {
     return;
   }
   zone.name = name;
-  zone.linkedDeviceIds = [...zoneForm.linkedDeviceIds];
-  ensureZoneDevicesPresent(zone, zone.linkedDeviceIds);
-  layoutDevicesInsideZone(zone, zone.linkedDeviceIds);
+  zone.linkedSecurityZoneIds = [...zoneForm.linkedSecurityZoneIds];
   zoneDialogVisible.value = false;
   ElMessage.success('安全域已更新');
 }
@@ -1269,21 +875,18 @@ function removeDevice(deviceId: string) {
   if (!selectedGroup.value) return;
   const device = getDeviceById(deviceId);
   if (!device) return;
-  selectedGroup.value.devices = selectedGroup.value.devices.filter((item) => item.id !== deviceId);
-  selectedGroup.value.manualConnections = selectedGroup.value.manualConnections.filter(
-    (line) => line.sourceId !== deviceId && line.targetId !== deviceId,
-  );
-  selectedGroup.value.zones = selectedGroup.value.zones.map((zone) => ({
-    ...zone,
-    linkedDeviceIds: zone.linkedDeviceIds.filter((id) => id !== deviceId),
-  }));
-  selectedGroup.value.zones.forEach((zone) => {
-    if (zone.linkedDeviceIds.length) layoutDevicesInsideZone(zone, zone.linkedDeviceIds);
-    else fitZoneToDevices(zone, []);
-  });
-  selectedGroup.value.updatedAt = nowLabel();
-  closeContextMenu();
-  ElMessage.success(`已从拓扑中移除设备 ${device.name}`);
+  ElMessageBox.confirm(`移除后设备将从当前拓扑组中删除。确认移除设备「${device.name}」？`, '移除设备', { confirmButtonText: '移除', cancelButtonText: '取消', type: 'warning' })
+    .then(() => {
+      selectedGroup.value!.devices = selectedGroup.value!.devices.filter((item) => item.id !== deviceId);
+      selectedGroup.value!.manualConnections = selectedGroup.value!.manualConnections.filter(
+        (line) => line.sourceId !== deviceId && line.targetId !== deviceId,
+      );
+      // 自定义区域不再关联设备，无需过滤 linkedDeviceIds
+      selectedGroup.value!.updatedAt = nowLabel();
+      closeContextMenu();
+      ElMessage.success(`已从拓扑中移除设备 ${device.name}`);
+    })
+    .catch(() => {});
 }
 
 function handlePageManageCommand(command: string) {
@@ -1407,7 +1010,7 @@ function handlePointerMove(event: MouseEvent) {
   if (dragState.kind === 'zone-move') {
     zone.x = clampPercent(point.x - dragState.offsetX, 2, 100 - zone.width - 2);
     zone.y = clampPercent(point.y - dragState.offsetY, 2, 100 - zone.height - 2);
-    layoutDevicesInsideZone(zone, zone.linkedDeviceIds);
+    layoutDevicesInsideZone(zone, []);
     return;
   }
 }
@@ -1448,11 +1051,6 @@ function clearZoneSelection() {
 onMounted(() => {
   window.addEventListener('mousemove', handlePointerMove);
   window.addEventListener('mouseup', resetDragState);
-  void nextTick(() => {
-    selectedGroup.value?.zones.forEach((zone) => {
-      layoutDevicesInsideZone(zone, zone.linkedDeviceIds);
-    });
-  });
 });
 
 onUnmounted(() => {
@@ -1464,11 +1062,6 @@ watch(selectedGroupId, () => {
   selectedDeviceId.value = null;
   selectedNodeId.value = null;
   selectedZoneId.value = null;
-  void nextTick(() => {
-    selectedGroup.value?.zones.forEach((zone) => {
-      layoutDevicesInsideZone(zone, zone.linkedDeviceIds);
-    });
-  });
 });
 
 const manualConnectionView = computed(() => {
@@ -1712,58 +1305,10 @@ function resolveSecurityZoneNodePosition(
 
 const securityZoneNodeView = computed<SecurityZoneNodeView[]>(() => {
   if (!selectedGroup.value) return [];
-  const groupDeviceIds = new Set(selectedGroup.value.devices.map((device) => device.id));
   const storedPositions = securityZoneNodePositions.value[selectedGroup.value.id] ?? {};
   const obstacleRects = getSecurityZoneObstacleRects();
-  const floatingNodes = SECURITY_ZONE_CATALOG
-    .filter((zone) => zone.assetType === 'security-zone')
-    .filter((zone) => zone.linkedDeviceIds.some((id) => groupDeviceIds.has(id)))
-    .map((zone, index) => {
-      const activeDeviceIds = zone.linkedDeviceIds.filter((id) => groupDeviceIds.has(id));
-      const directDeviceIds = resolveDirectConnectedDeviceIds(activeDeviceIds, zone.boundaryDeviceIds);
-      const hostingZone = selectedGroup.value!.zones.find((z) =>
-        activeDeviceIds.length > 0 && activeDeviceIds.every((id) => z.linkedDeviceIds.includes(id)),
-      );
-      let x: number;
-      let y: number;
-      if (hostingZone) {
-        x = hostingZone.x + hostingZone.width - 10;
-        y = hostingZone.y + 6 + index * 12;
-      } else {
-        const relatedDevices = activeDeviceIds
-          .map((id) => selectedGroup.value!.devices.find((device) => device.id === id))
-          .filter((device): device is TopologyDevice => Boolean(device));
-        if (relatedDevices.length) {
-          const avgX = relatedDevices.reduce((sum, device) => sum + device.x, 0) / relatedDevices.length;
-          const avgY = relatedDevices.reduce((sum, device) => sum + device.y, 0) / relatedDevices.length;
-          x = Math.min(92, Math.max(8, avgX));
-          y = Math.max(6, avgY - 18 - index * 12);
-        } else {
-          x = 10 + index * 18;
-          y = 8 + index * 10;
-        }
-      }
-      const storedPosition = storedPositions[zone.id];
-      if (storedPosition) {
-        x = storedPosition.x;
-        y = storedPosition.y;
-      }
-      return {
-        id: zone.id,
-        name: zone.name,
-        address: zone.address,
-        source: zone.source,
-        assetType: zone.assetType,
-        activeDeviceIds,
-        directDeviceIds,
-        hostingZoneId: hostingZone?.id ?? null,
-        x,
-        y,
-        draggable: true,
-        connectionId: null,
-      };
-    });
 
+  // 子网节点（始终显示，来源于接口路由）
   const subnetNodes = autoConnections.value.map<SecurityZoneNodeView>((line) => ({
     id: line.subnetNodeId,
     name: line.subnetName,
@@ -1779,7 +1324,51 @@ const securityZoneNodeView = computed<SecurityZoneNodeView[]>(() => {
     connectionId: line.id,
   }));
 
-  return [...floatingNodes, ...subnetNodes].reduce<SecurityZoneNodeView[]>((nodes, node) => {
+  // 安全域节点（仅当被关联到当前组内的自定义区域时才显示）
+  const linkedSecurityZoneIds = new Set(
+    selectedGroup.value.zones.flatMap((zone) => zone.linkedSecurityZoneIds),
+  );
+  const groupDeviceIds = new Set(selectedGroup.value.devices.map((d) => d.id));
+  const securityZoneNodes = SECURITY_ZONE_CATALOG
+    .filter((z) => z.assetType === 'security-zone' && linkedSecurityZoneIds.has(z.id))
+    .map((z, index) => {
+      const activeDeviceIds = z.linkedDeviceIds.filter((id) => groupDeviceIds.has(id));
+      const directDeviceIds = resolveDirectConnectedDeviceIds(activeDeviceIds, z.boundaryDeviceIds);
+      // 查找该安全域属于哪个自定义区域，放在区域附近
+      const hostingZone = selectedGroup.value!.zones.find((zone) =>
+        zone.linkedSecurityZoneIds.includes(z.id),
+      );
+      let x: number;
+      let y: number;
+      if (hostingZone) {
+        x = hostingZone.x + hostingZone.width - 10;
+        y = hostingZone.y + 6 + index * 12;
+      } else {
+        x = 10 + index * 18;
+        y = 8 + index * 10;
+      }
+      const storedPosition = storedPositions[z.id];
+      if (storedPosition) {
+        x = storedPosition.x;
+        y = storedPosition.y;
+      }
+      return {
+        id: z.id,
+        name: z.name,
+        address: z.address,
+        source: z.source,
+        assetType: z.assetType,
+        activeDeviceIds,
+        directDeviceIds,
+        hostingZoneId: hostingZone?.id ?? null,
+        x,
+        y,
+        draggable: true,
+        connectionId: null,
+      } satisfies SecurityZoneNodeView;
+    });
+
+  return [...subnetNodes, ...securityZoneNodes].reduce<SecurityZoneNodeView[]>((nodes, node) => {
     const resolvedPosition = resolveSecurityZoneNodePosition(
       node.x,
       node.y,
@@ -1894,14 +1483,14 @@ const zoneNodeConnectionView = computed(() => {
         </template>
 
         <div class="network-topology-workspace">
-          <section class="network-topology-toolbar">
-            <div class="network-topology-toolbar__editor">
-              <div class="network-topology-toolbar__row">
+
+          <section ref="canvasRef" class="network-topology-canvas">
+            <div class="network-topology-canvas__meta">
+              <div class="network-topology-canvas__toolbar">
                 <ElDropdown @command="openAssetDialog">
-                  <ElButton type="primary">
-                    <ElIcon><Plus /></ElIcon>
-                    添加
-                  </ElButton>
+                  <ElTooltip content="添加设备" placement="bottom">
+                    <ElButton type="primary" :icon="Plus" />
+                  </ElTooltip>
                   <template #dropdown>
                     <ElDropdownMenu>
                       <ElDropdownItem command="firewall">防火墙</ElDropdownItem>
@@ -1912,15 +1501,8 @@ const zoneNodeConnectionView = computed(() => {
                   </template>
                 </ElDropdown>
 
-                <ElRadioGroup v-model="lineStyle" class="network-topology-toolbar__line-style">
-                  <ElRadioButton v-for="item in LINE_STYLE_OPTIONS" :key="item.value" :value="item.value">
-                    {{ item.label }}
-                  </ElRadioButton>
-                </ElRadioGroup>
-
                 <div class="network-topology-toolbar__select">
-                  <span>更新频率</span>
-                  <ElSelect v-model="currentUpdateFrequency" style="width: 116px">
+                  <ElSelect v-model="currentUpdateFrequency" style="width: 140px">
                     <ElOption
                       v-for="item in UPDATE_FREQUENCY_OPTIONS"
                       :key="item.value"
@@ -1930,41 +1512,32 @@ const zoneNodeConnectionView = computed(() => {
                   </ElSelect>
                 </div>
               </div>
-            </div>
-          </section>
 
-          <section ref="canvasRef" class="network-topology-canvas">
-            <div class="network-topology-canvas__meta">
               <div class="network-topology-canvas__legend">
                 <span class="legend-item">
                   <i class="legend-line legend-line--solid" />
-                  实线(直连)
+                  直线
                 </span>
-                <span class="legend-item">
-                  <i class="legend-line legend-line--dashed" />
-                  虚线(间接相连)
-                </span>
+                <!-- 已移除虚线（不再区分间接连接） -->
                 <span class="legend-item">
                   <i class="legend-node legend-node--security-zone" />
-                  安全域节点
+                  安全域
                 </span>
                 <span class="legend-item">
                   <i class="legend-node legend-node--subnet" />
-                  子网节点
+                  子网
                 </span>
-                <ElTooltip
-                  placement="bottom"
-                  content="实线(直连)：A设备的下一跳地址与B设备某个出接口所在网段命中，则A设备该路由的接口目标网段作为中间子网。虚线(间接相连)：A设备路由a的下一跳落在B设备路由b的目标网段，且b路由下一跳又落在a路由目标网段，则a路由的接口目标网段作为中间子网。"
-                >
+                <ElTooltip placement="bottom" content="以设备接口路由的目标网段作为子网来源，相同目标网段合并为一个子网节点。安全域需关联到自定义区域才会在拓扑图中显示。">
                   <ElIcon class="network-topology-canvas__info"><InfoFilled /></ElIcon>
                 </ElTooltip>
               </div>
               <div class="network-topology-canvas__actions">
-                <span>最新更新时间：{{ currentUpdatedAt }}</span>
-                <ElButton text type="primary" @click="refreshTopology">
-                  <ElIcon><RefreshRight /></ElIcon>
-                  刷新拓扑
-                </ElButton>
+                <ElTooltip placement="bottom" content="最近更新时间">
+                  <span>{{ currentUpdatedAt }}</span>
+                </ElTooltip>
+                <ElTooltip placement="bottom" content="刷新拓扑">
+                  <ElButton text type="primary" :icon="RefreshRight" @click="refreshTopology" />
+                </ElTooltip>
               </div>
             </div>
 
@@ -2183,13 +1756,13 @@ const zoneNodeConnectionView = computed(() => {
         <ElFormItem label="名称">
           <ElInput v-model="zoneForm.name" maxlength="32" show-word-limit />
         </ElFormItem>
-        <ElFormItem label="关联设备">
+        <ElFormItem label="关联安全域">
           <ElInput
-            :model-value="zoneLinkedDeviceSummary"
+            :model-value="zoneLinkedSecurityZoneSummary"
             readonly
-            placeholder="请选择关联设备"
+            placeholder="请选择关联安全域或子网"
             class="network-topology-zone-dialog__linked-input"
-            @click="openZoneDeviceDialog"
+            @click="openZoneSecurityZoneDialog"
           />
         </ElFormItem>
       </ElForm>
@@ -2199,24 +1772,24 @@ const zoneNodeConnectionView = computed(() => {
       </template>
     </ElDialog>
 
-    <ElDialog v-model="zoneDeviceDialogVisible" width="720px" title="选择关联设备">
-      <ElTable :data="zoneDeviceRows" style="width: 100%" max-height="420">
+    <ElDialog v-model="zoneDeviceDialogVisible" width="720px" title="选择关联安全域">
+      <ElTable :data="zoneSecurityZoneRows" style="width: 100%" max-height="420">
         <ElTableColumn label="选择" width="76">
           <template #default="{ row }">
             <ElCheckbox
               :model-value="zoneDeviceDraftIds.includes(row.id)"
-              :disabled="!isZoneDeviceSelectable(row)"
-              @change="toggleZoneDeviceSelection(row.id)"
+              :disabled="!isZoneSecurityZoneSelectable(row)"
+              @change="toggleZoneSecurityZoneSelection(row.id)"
             />
           </template>
         </ElTableColumn>
-        <ElTableColumn prop="model" label="型号" min-width="140" />
-        <ElTableColumn prop="name" label="名称" min-width="180" />
-        <ElTableColumn prop="ip" label="IP" min-width="160" />
+        <ElTableColumn prop="name" label="名称" min-width="160" />
+        <ElTableColumn prop="address" label="网段" min-width="160" />
+        <ElTableColumn prop="assetType" label="类型" min-width="90" />
       </ElTable>
       <template #footer>
         <ElButton @click="zoneDeviceDialogVisible = false">取消</ElButton>
-        <ElButton type="primary" @click="confirmZoneDeviceDialog">确定</ElButton>
+        <ElButton type="primary" @click="confirmZoneSecurityZoneDialog">确定</ElButton>
       </template>
     </ElDialog>
   </section>
@@ -2243,13 +1816,13 @@ const zoneNodeConnectionView = computed(() => {
 }
 
 .network-topology-workspace {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 12px;
   min-width: 0;
+  min-height: 0;
 }
 
-.network-topology-toolbar,
 .network-topology-canvas,
 .network-topology-group-panel {
   border: 1px solid rgba(148, 163, 184, 0.28);
@@ -2385,22 +1958,6 @@ const zoneNodeConnectionView = computed(() => {
   font-size: 12px;
 }
 
-.network-topology-toolbar {
-  padding: 14px 16px;
-}
-
-.network-topology-toolbar__editor {
-  display: grid;
-  gap: 10px;
-}
-
-.network-topology-toolbar__row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
 .network-topology-toolbar__select {
   display: inline-flex;
   align-items: center;
@@ -2413,9 +1970,11 @@ const zoneNodeConnectionView = computed(() => {
   font-size: 13px;
 }
 
-.network-topology-toolbar__line-style {
-  display: inline-flex;
+.network-topology-canvas__toolbar {
+  display: flex;
   align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .network-topology-canvas {
@@ -2670,8 +2229,8 @@ const zoneNodeConnectionView = computed(() => {
   transform: translate(-50%, -50%);
   display: grid;
   justify-items: center;
-  gap: 6px;
-  width: 118px;
+  gap: 3px;
+  width: 59px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -2680,8 +2239,8 @@ const zoneNodeConnectionView = computed(() => {
 
 .network-topology-device__connection-shell {
   position: relative;
-  width: 86px;
-  height: 86px;
+  width: 43px;
+  height: 43px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2689,8 +2248,8 @@ const zoneNodeConnectionView = computed(() => {
 
 .network-topology-device__anchor {
   position: absolute;
-  width: 10px;
-  height: 10px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
   background: rgba(15, 118, 110, 0.96);
   border: 2px solid rgba(255, 255, 255, 0.96);
@@ -2702,26 +2261,26 @@ const zoneNodeConnectionView = computed(() => {
 }
 
 .network-topology-device__anchor.is-top {
-  top: 6px;
+  top: 3px;
   left: 50%;
   transform: translate(-50%, -50%);
 }
 
 .network-topology-device__anchor.is-right {
   top: 50%;
-  right: 6px;
+  right: 3px;
   transform: translate(50%, -50%);
 }
 
 .network-topology-device__anchor.is-bottom {
-  bottom: 6px;
+  bottom: 3px;
   left: 50%;
   transform: translate(-50%, 50%);
 }
 
 .network-topology-device__anchor.is-left {
   top: 50%;
-  left: 6px;
+  left: 3px;
   transform: translate(-50%, -50%);
 }
 
@@ -2732,7 +2291,7 @@ const zoneNodeConnectionView = computed(() => {
 }
 
 .network-topology-device strong {
-  font-size: 14px;
+  font-size: 10px;
   line-height: 1.2;
   color: #0f172a;
   text-align: center;
@@ -2745,10 +2304,10 @@ const zoneNodeConnectionView = computed(() => {
 }
 
 .network-topology-device__icon-wrap {
-  width: 74px;
-  height: 74px;
-  padding: 10px;
-  border-radius: 22px;
+  width: 37px;
+  height: 37px;
+  padding: 5px;
+  border-radius: 11px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2765,7 +2324,7 @@ const zoneNodeConnectionView = computed(() => {
 }
 
 .network-topology-device small {
-  font-size: 12px;
+  font-size: 8px;
   line-height: 1.2;
 }
 

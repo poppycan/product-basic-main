@@ -709,16 +709,16 @@ function onTaskPageChange(page: number) {
           <span class="policy-inheritance__stat-tags-label">状态统计</span>
           <div class="policy-inheritance__stat-tags">
             <ElTag class="policy-inheritance__stat-tag" :effect="statFilter === 'all' ? 'dark' : 'plain'" type="info" @click="statFilter = 'all'">
-              全部 {{ statCounts.all }}
+              全部({{ statCounts.all }})
             </ElTag>
             <ElTag class="policy-inheritance__stat-tag" :effect="statFilter === 'pending' ? 'dark' : 'plain'" type="info" @click="statFilter = 'pending'">
-              待执行 {{ statCounts.pending }}
+              待执行({{ statCounts.pending }})
             </ElTag>
             <ElTag class="policy-inheritance__stat-tag" :effect="statFilter === 'completed' ? 'dark' : 'plain'" type="success" @click="statFilter = 'completed'">
-              已完成 {{ statCounts.completed }}
+              已完成({{ statCounts.completed }})
             </ElTag>
             <ElTag class="policy-inheritance__stat-tag" :effect="statFilter === 'in-progress' ? 'dark' : 'plain'" type="warning" @click="statFilter = 'in-progress'">
-              进行中 {{ statCounts.inProgress }}
+              进行中({{ statCounts.inProgress }})
             </ElTag>
           </div>
         </div>
@@ -750,7 +750,7 @@ function onTaskPageChange(page: number) {
             </div>
           </div>
         </ElPopover>
-        <ElButton type="primary" class="policy-inheritance__btn-primary">查询</ElButton>
+        <ElButton class="policy-inheritance__btn-primary">查询</ElButton>
         <ElButton class="policy-inheritance__btn-reset" @click="resetQuery">重置</ElButton>
       </div>
 
@@ -833,7 +833,7 @@ function onTaskPageChange(page: number) {
       </ElCard>
     </PageContent>
 
-    <ElDialog v-model="addDialogVisible" title="添加继承任务" width="500px" destroy-on-close>
+    <ElDialog v-model="addDialogVisible" title="添加继承任务" width="480px" destroy-on-close>
       <ElForm label-width="96px">
         <ElFormItem>
           <template #label>
@@ -874,7 +874,7 @@ function onTaskPageChange(page: number) {
       </template>
     </ElDialog>
 
-    <ElDialog v-model="detailVisible" title="继承任务明细" width="1240px" top="4vh" destroy-on-close>
+    <ElDialog v-model="detailVisible" title="继承任务明细" width="960px" top="4vh" destroy-on-close>
       <template #default>
         <div class="policy-inheritance-detail">
           <div class="policy-inheritance-detail__top">
@@ -1008,7 +1008,7 @@ function onTaskPageChange(page: number) {
       </div>
     </ElDialog>
 
-    <ElDialog v-model="scoreReportVisible" title="策略评分报告" width="620px" destroy-on-close>
+    <ElDialog v-model="scoreReportVisible" title="策略评分报告" width="600px" destroy-on-close>
       <div class="policy-inheritance__score-report" v-if="scoreReportRow">
         <div>策略名称：{{ scoreReportRow.policyName }}</div>
         <div>策略ID：{{ scoreReportRow.policyId }}</div>

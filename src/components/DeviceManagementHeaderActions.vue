@@ -6,8 +6,9 @@ const route = useRoute();
 const router = useRouter();
 
 const entries = [
+  { label: '设备概览', path: '/device-management/device-overview' },
   { label: '设备列表', path: '/device-management' },
-  { label: '设备接口路由', path: '/device-management/interface-route' },
+  { label: '设备配置', path: '/device-management/device-config' },
 ];
 
 const activePath = computed(() => {

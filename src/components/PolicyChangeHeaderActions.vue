@@ -14,8 +14,10 @@ const entries: HeaderActionEntry[] = [
   { label: '策略开通', path: '/policy-change/open' },
   { label: '下发审批', path: '/policy-change/open-approval' },
   { label: '策略继承', path: '/policy-change/inheritance' },
+  { label: '网络路径', path: '/policy-change/network-path' },
   { label: '网络拓扑', path: '/policy-change/network-topology' },
   { label: 'NAT开通', path: '/policy-change/nat-open' },
+  { label: '专线管理', path: '/policy-change/dedicated-line' },
   { label: '策略开通明细', path: '/policy-change/open-detail' },
   { label: '策略回收', path: '/policy-change/recycle' },
 ];

@@ -2,12 +2,11 @@
 /**
  * 时间过滤组件
  *
- * 日期时间范围选择 + 快捷项（今日/本周/上周/本月/最近一个月），
- * 用于列表按时间维度过滤；默认不选表示不按该时间条件过滤，仅用户选择范围后才生效。
+ * 日期时间范围选择 + 快捷按钮，用于列表按时间维度过滤；
+ * 默认选中最近5分钟；支持 outside（外侧文本按钮）和 shortcut（下拉面板左侧快捷选项）两种模式。
  */
-import { computed } from 'vue';
-import { ElDatePicker, ElIcon } from 'element-plus';
-import { Calendar } from '@element-plus/icons-vue';
+import { computed, ref } from 'vue';
+import { ElDatePicker } from 'element-plus';
 
 defineOptions({ name: 'TimeFilterBar' });
 
@@ -15,17 +14,18 @@ const modelValue = defineModel<[Date, Date] | null>({ default: null });
 
 const props = withDefaults(
   defineProps<{
-    /** 左侧图标的无障碍说明与悬停提示（不展示文字标签） */
-    ariaLabel?: string;
     /** 选择器区域宽度（px），与 datetimerange 两段「年月日 时分秒」展示匹配 */
     pickerWidth?: number;
-    /** 是否展示左侧日历图标（命中分析等页可关闭以收紧布局） */
-    showIcon?: boolean;
+    /**
+     * 预设模式
+     * - 'outside'（默认）：预设项显示在日期选择器外侧
+     * - 'shortcut'：预设项作为日期选择器下拉面板左侧的快捷选项，外侧不显示
+     */
+    mode?: 'outside' | 'shortcut';
   }>(),
   {
-    ariaLabel: '时间过滤',
     pickerWidth: 400,
-    showIcon: true,
+    mode: 'outside',
   },
 );
 
@@ -33,6 +33,22 @@ const pickerWrapStyle = computed(() => ({
   width: `${props.pickerWidth}px`,
   maxWidth: `min(100%, ${props.pickerWidth}px)`,
 }));
+
+// ── 快捷预设 ──
+type QuickPreset = '5m' | '1h' | 'today' | 'yesterday' | '7d' | '1month' | '6months';
+const activePreset = ref<QuickPreset | null>(null);
+
+// 默认不限制时间，由用户按需选择
+
+const presetButtons: Array<{ key: QuickPreset; label: string }> = [
+  { key: '5m', label: '最近5分钟' },
+  { key: '1h', label: '最近1小时' },
+  { key: 'today', label: '今日' },
+  { key: 'yesterday', label: '昨日' },
+  { key: '7d', label: '最近7日' },
+  { key: '1month', label: '最近1个月' },
+  { key: '6months', label: '最近6个月' },
+];
 
 function startOfDay(d: Date) {
   const x = new Date(d);
@@ -46,63 +62,74 @@ function endOfDay(d: Date) {
   return x;
 }
 
-function addDays(d: Date, n: number) {
-  const x = new Date(d);
-  x.setDate(x.getDate() + n);
-  return x;
-}
-
-type TimeRangePreset = 'today' | 'week' | 'lastWeek' | 'month' | 'lastMonth';
-
-function rangeForPreset(preset: TimeRangePreset): [Date, Date] {
+function applyPreset(key: QuickPreset) {
   const now = new Date();
-  if (preset === 'today') return [startOfDay(now), endOfDay(now)];
-  if (preset === 'week') {
-    const day = now.getDay() || 7;
-    const monday = addDays(startOfDay(now), -(day - 1));
-    return [monday, endOfDay(now)];
+  let range: [Date, Date];
+
+  switch (key) {
+    case '5m':
+      range = [new Date(now.getTime() - 5 * 60 * 1000), now];
+      break;
+    case '1h':
+      range = [new Date(now.getTime() - 60 * 60 * 1000), now];
+      break;
+    case 'today':
+      range = [startOfDay(now), endOfDay(now)];
+      break;
+    case 'yesterday': {
+      const yesterday = new Date(now);
+      yesterday.setDate(yesterday.getDate() - 1);
+      range = [startOfDay(yesterday), endOfDay(yesterday)];
+      break;
+    }
+    case '7d':
+      range = [new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000), now];
+      break;
+    case '1month':
+      range = [new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000), now];
+      break;
+    case '6months':
+      range = [new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000), now];
+      break;
+    default:
+      return;
   }
-  if (preset === 'lastWeek') {
-    const day = now.getDay() || 7;
-    const thisMonday = addDays(startOfDay(now), -(day - 1));
-    const lastMonday = addDays(thisMonday, -7);
-    return [lastMonday, endOfDay(addDays(lastMonday, 6))];
-  }
-  if (preset === 'month') {
-    const start = new Date(now.getFullYear(), now.getMonth(), 1);
-    return [startOfDay(start), endOfDay(now)];
-  }
-  if (preset === 'lastMonth') {
-    return [startOfDay(addDays(now, -30)), endOfDay(now)];
-  }
-  return [startOfDay(now), endOfDay(now)];
+
+  activePreset.value = key;
+  modelValue.value = range;
 }
 
-const dateShortcuts = [
-  { text: '今日', value: () => rangeForPreset('today') },
-  { text: '本周', value: () => rangeForPreset('week') },
-  { text: '上周', value: () => rangeForPreset('lastWeek') },
-  { text: '本月', value: () => rangeForPreset('month') },
-  { text: '最近一个月', value: () => rangeForPreset('lastMonth') },
-];
+// ── 快捷选项（下拉面板左侧） ──
+const shortcutOptions = computed(() =>
+  presetButtons.map((btn) => ({
+    text: btn.label,
+    onClick: () => {
+      applyPreset(btn.key);
+    },
+  })),
+);
 
-const defaultTime: [Date, Date] = [
-  new Date(2000, 0, 1, 0, 0, 0),
-  new Date(2000, 0, 1, 23, 59, 59),
-];
+function handleClear() {
+  activePreset.value = null;
+  modelValue.value = null;
+}
 </script>
 
 <template>
-  <div class="time-filter-bar" :class="{ 'time-filter-bar--no-icon': !showIcon }">
-    <span
-      v-if="showIcon"
-      class="time-filter-bar__icon-wrap"
-      role="img"
-      :aria-label="ariaLabel"
-      :title="ariaLabel"
-    >
-      <ElIcon :size="18"><Calendar /></ElIcon>
-    </span>
+  <div class="time-filter-bar">
+    <!-- 快捷切换区（外侧模式） -->
+    <div v-if="mode === 'outside'" class="time-filter-bar__presets">
+      <span
+        v-for="btn in presetButtons"
+        :key="btn.key"
+        class="time-filter-bar__preset-item"
+        :class="{ 'is-active': activePreset === btn.key }"
+        @click="applyPreset(btn.key)"
+      >
+        {{ btn.label }}
+      </span>
+    </div>
+
     <div class="time-filter-bar__picker-wrap" :style="pickerWrapStyle">
       <ElDatePicker
         v-model="modelValue"
@@ -112,8 +139,9 @@ const defaultTime: [Date, Date] = [
         start-placeholder="开始时间"
         end-placeholder="结束时间"
         format="YYYY-MM-DD HH:mm:ss"
-        :default-time="defaultTime"
-        :shortcuts="dateShortcuts"
+        :shortcuts="mode === 'shortcut' ? shortcutOptions : undefined"
+        @clear="handleClear"
+        @change="mode === 'outside' ? (activePreset = null) : undefined"
       />
     </div>
   </div>
@@ -125,23 +153,45 @@ const defaultTime: [Date, Date] = [
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-start;
-  gap: 12px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  gap: 8px;
   flex-shrink: 0;
 }
 
-.time-filter-bar--no-icon {
-  gap: 0;
-}
-
-.time-filter-bar__icon-wrap {
-  display: inline-flex;
+.time-filter-bar__presets {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  color: var(--el-text-color-secondary);
+  gap: 0;
   flex-shrink: 0;
-  line-height: 1;
+}
+
+.time-filter-bar__preset-item {
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+  padding: 4px 10px;
+  user-select: none;
+  transition: color 0.2s;
+  position: relative;
+}
+
+.time-filter-bar__preset-item:hover {
+  color: var(--el-color-primary);
+}
+
+.time-filter-bar__preset-item.is-active {
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+.time-filter-bar__preset-item.is-active::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 10px;
+  right: 10px;
+  height: 2px;
+  background-color: var(--el-color-primary);
+  border-radius: 1px;
 }
 
 .time-filter-bar__picker-wrap {

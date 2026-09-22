@@ -81,4 +81,17 @@ export const mockInterfaceRoutes: InterfaceRouteRow[] = [
     source: 'config',
     updatedAt: '2026-04-21 11:45',
   },
+  {
+    id: 'r-6',
+    deviceId: 'fw-1',
+    deviceName: 'FG-101C',
+    interfaceName: 'GE0/0/4',
+    targetNetwork: '10.0.0.0/8',
+    nextHop: '10.0.4.1',
+    outboundIp: '10.0.4.101',
+    routeType: 'l3',
+    zone: 'trust',
+    source: 'config',
+    updatedAt: '2026-04-21 11:50',
+  },
 ];

@@ -12,8 +12,8 @@ const router = useRouter();
 
 const entries: HeaderActionEntry[] = [
   { label: '安全策略', path: '/policy-analysis/security-policy' },
+  { label: '配置概览', path: '/policy-analysis/config-overview' },
   { label: '对象托管', path: '/policy-analysis/object-hosting' },
-  { label: '命中分析', path: '/policy-analysis/hit-analysis' },
 ];
 const MAX_VISIBLE = 4;
 
